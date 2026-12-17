@@ -1,0 +1,1598 @@
+import React, { createContext, useContext, useEffect, useState, useCallback } from 'react'
+import {
+  INITIAL_USERS,
+  INITIAL_ROOMS,
+  DEMO_DASHBOARD_PREVIEW,
+  CHALLENGE_CATEGORIES,
+} from '../data/demoData'
+import { isSupabaseConfigured, supabase } from '../lib/supabaseClient'
+import {
+  getTodayKey,
+  getRoomChallengesForDate,
+  getRoomMysteryForDate,
+} from '../data/challengesData'
+import { STREAK_MILESTONES } from '../data/rewardsAndStoreData'
+
+const STORAGE_KEY = 'streakmates_v1_state'
+
+function getOffsetDateKey(daysAgo = 0) {
+  const d = new Date()
+  d.setDate(d.getDate() - daysAgo)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function buildRecentDateKeys(count, includeToday = true) {
+  const startOffset = includeToday ? 0 : 1
+  return Array.from({ length: count }, (_, idx) => getOffsetDateKey(startOffset + idx)).reverse()
+}
+
+function createGentleNotification(prev, user, { category, title, message }) {
+  if (!user) return prev.notifications
+  const prefs = user.notificationPrefs
+  if (prefs?.enabled === false || prefs?.frequency === 'off') return prev.notifications
+  if (prefs?.categories?.[category] === false) return prev.notifications
+  const alreadyExists = prev.notifications.some((n) => n.title === title && n.timeLabel === 'Just now')
+  if (alreadyExists) return prev.notifications
+  const nextItem = {
+    id: `notif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    category,
+    title,
+    message,
+    timeLabel: 'Just now',
+    read: false,
+  }
+  return [nextItem, ...prev.notifications].slice(0, 20)
+}
+
+function applyUserActivityUpdates(prev, userId, dateKey, { pointsDelta = 0, extraBadges = [] } = {}) {
+  const prevDates = prev.activeDatesByUser?.[userId] || []
+  const nextActiveDates = Array.from(new Set([...prevDates, dateKey]))
+  let unlockedMilestone = null
+  let updatedUser = null
+
+  const nextUsers = prev.users.map((u) => {
+    if (u.id !== userId) return u
+    const canIncrementStreak = !u.streakPaused && u.lastStreakDate !== dateKey
+    const nextStreak = canIncrementStreak ? (u.currentStreak || 0) + 1 : u.currentStreak || 0
+    const nextLongest = Math.max(u.longestStreak || 0, nextStreak)
+    const badges = new Set([...(u.badges || []), ...extraBadges])
+
+    STREAK_MILESTONES.forEach((m) => {
+      if (nextStreak >= m.days && !badges.has(m.badge)) {
+        badges.add(m.badge)
+        unlockedMilestone = m
+      }
+    })
+
+    updatedUser = {
+      ...u,
+      points: u.points + pointsDelta,
+      weeklyPoints: u.weeklyPoints + pointsDelta,
+      currentStreak: nextStreak,
+      longestStreak: nextLongest,
+      lastStreakDate: canIncrementStreak ? dateKey : u.lastStreakDate,
+      badges: Array.from(badges),
+    }
+    return updatedUser
+  })
+
+  let nextNotifications = prev.notifications
+  if (unlockedMilestone && updatedUser) {
+    nextNotifications = createGentleNotification(prev, updatedUser, {
+      category: 'streakMilestones',
+      title: `${unlockedMilestone.emoji} ${unlockedMilestone.days}-Day Streak Milestone!`,
+      message: `You unlocked the "${unlockedMilestone.badge}" badge at your own cozy pace.`,
+    })
+  }
+
+  return {
+    users: nextUsers,
+    activeDatesByUser: {
+      ...prev.activeDatesByUser,
+      [userId]: nextActiveDates,
+    },
+    notifications: nextNotifications,
+  }
+}
+
+const DEFAULT_NOTIFICATION_PREFS = {
+  enabled: true,
+  preferredTime: '08:30',
+  frequency: 'gentle',
+  categories: {
+    dailyChallenges: true,
+    mysteryChallenge: true,
+    dailyNews: true,
+    didYouKnow: true,
+    roomActivities: true,
+    quizzes: true,
+    sleepCheckIn: true,
+    achievements: true,
+    streakMilestones: true,
+  },
+}
+
+const DEFAULT_PRIVACY_PREFS = {
+  profileVisibility: 'rooms',
+  hideLeaderboardRank: false,
+  allowRoomInvites: true,
+}
+
+function buildDefaultUserWellness(userId = 'default') {
+  const presets = {
+    'user-priya': { steps: 4200, goal: 7000, water: 4, sleepHours: 7.9 },
+    'user-arjun': { steps: 5600, goal: 8000, water: 5, sleepHours: 8.1 },
+    'user-meera': { steps: 6400, goal: 7500, water: 6, sleepHours: 7.6 },
+  }
+  const p = presets[userId] || { steps: 2500, goal: 7000, water: 3, sleepHours: 7.5 }
+
+  return {
+    habits: DEMO_DASHBOARD_PREVIEW.initialHabits.map((h) => ({ ...h })),
+    habitPointDates: {},
+    habitWeeklyHistory: [
+      { day: 'Sat', completed: 2 },
+      { day: 'Sun', completed: 3 },
+      { day: 'Mon', completed: 2 },
+      { day: 'Tue', completed: 3 },
+      { day: 'Wed', completed: 2 },
+      { day: 'Thu', completed: 3 },
+      { day: 'Fri', completed: 1 },
+    ],
+    stepsToday: p.steps,
+    stepsGoal: p.goal,
+    stepHistory: [
+      { day: 'Sat', steps: 5400 },
+      { day: 'Sun', steps: 6800 },
+      { day: 'Mon', steps: 4900 },
+      { day: 'Tue', steps: 7200 },
+      { day: 'Wed', steps: 6100 },
+      { day: 'Thu', steps: 5800 },
+      { day: 'Fri', steps: p.steps },
+    ],
+    waterGlasses: p.water,
+    waterGoal: 8,
+    waterGoalDisabled: false,
+    waterReminderEnabled: true,
+    waterHistory: [
+      { day: 'Sat', glasses: 7 },
+      { day: 'Sun', glasses: 8 },
+      { day: 'Mon', glasses: 6 },
+      { day: 'Tue', glasses: 8 },
+      { day: 'Wed', glasses: 7 },
+      { day: 'Thu', glasses: 6 },
+      { day: 'Fri', glasses: p.water },
+    ],
+    sleepScheduleFollowed: null,
+    sleepSchedule: {
+      preferredBedtime: '22:30',
+      preferredWakeup: '06:30',
+      actualBedtime: '22:45',
+      actualWakeup: '06:40',
+      goalHours: 8,
+    },
+    sleepHistory: [
+      { day: 'Sat', hours: 7.8, followed: true },
+      { day: 'Sun', hours: 8.2, followed: true },
+      { day: 'Mon', hours: 7.4, followed: false },
+      { day: 'Tue', hours: 7.9, followed: true },
+      { day: 'Wed', hours: 8.0, followed: true },
+      { day: 'Thu', hours: 7.6, followed: true },
+      { day: 'Fri', hours: p.sleepHours, followed: true },
+    ],
+  }
+}
+
+function resolveUserWellness(stateObj, userId) {
+  if (userId && stateObj.wellnessByUser?.[userId]) {
+    return stateObj.wellnessByUser[userId]
+  }
+  return buildDefaultUserWellness(userId || 'default')
+}
+
+function buildInitialState() {
+  const today = getTodayKey()
+  const happyRoom = INITIAL_ROOMS[0]
+  const happyDaily = getRoomChallengesForDate(happyRoom, today, []).dailyChallenges
+  const happyMystery = getRoomMysteryForDate(happyRoom, today)
+
+  return {
+    language: 'en',
+    users: INITIAL_USERS,
+    currentUserId: null,
+    rooms: INITIAL_ROOMS,
+    habits: DEMO_DASHBOARD_PREVIEW.initialHabits,
+    waterGlasses: 4,
+    waterGoal: 8,
+    stepsToday: 4200,
+    stepsGoal: 7000,
+    sleepScheduleFollowed: null,
+    savedFactIds: ['fact-1'],
+    factIndex: 0,
+    mysteryRevealedToday: false,
+    // Phase 2: Shared room challenges, custom challenges & Mystery Challenge
+    roomCompletions: [
+      {
+        id: 'seed-c-1',
+        roomId: 'room-happy-family',
+        userId: 'user-arjun',
+        challengeId: happyDaily[0]?.id || 'bb-riddle-map',
+        dateKey: today,
+        status: 'completed',
+        responseText: 'Loved this puzzle!',
+        points: happyDaily[0]?.points || 15,
+      },
+      {
+        id: 'seed-c-2',
+        roomId: 'room-happy-family',
+        userId: 'user-meera',
+        challengeId: happyDaily[3]?.id || 'dyk-honey-forever',
+        dateKey: today,
+        status: 'completed',
+        responseText: 'Such a cool fact!',
+        points: happyDaily[3]?.points || 10,
+      },
+      {
+        id: 'seed-c-3',
+        roomId: 'room-happy-family',
+        userId: 'user-meera',
+        challengeId: happyDaily[4]?.id || 'ft-childhood-snack',
+        dateKey: today,
+        status: 'completed',
+        responseText: 'Warm masala corn on rainy evenings!',
+        points: happyDaily[4]?.points || 15,
+      },
+    ],
+    customRoomChallenges: [
+      {
+        id: 'custom-seed-1',
+        roomId: 'room-happy-family',
+        creatorId: 'user-meera',
+        categoryId: 'fun_together',
+        subtype: 'Custom Room Challenge',
+        title: 'Weekend Song Pick',
+        prompt: 'What is one cheerful song you would love to play while making dinner together this weekend?',
+        interaction: 'share',
+        reflectionPrompt: 'Share your song choice with Happy Family:',
+        points: 15,
+        createdAt: today,
+      },
+    ],
+    mysteryReveals: {},
+    mysteryParticipations: [
+      {
+        roomId: 'room-happy-family',
+        dateKey: today,
+        mysteryId: happyMystery.mysteryId,
+        userId: 'user-arjun',
+        selectedIndex: happyMystery.correctIndex,
+        isCorrect: true,
+        pointsAwarded: happyMystery.points,
+        teamBonusAwarded: false,
+      },
+    ],
+    // Phase 3: Knowledge Hub
+    completedNewsIds: [],
+    exploredNewsById: {},
+    quizAttempts: [
+      {
+        id: 'quiz-seed-1',
+        userId: 'user-arjun',
+        roomId: 'room-happy-family',
+        category: 'Mixed Quiz',
+        difficulty: 'Beginner',
+        score: 4,
+        totalQuestions: 5,
+        dateKey: today,
+        pointsEarned: 25,
+      },
+    ],
+    // Phase 4: Personal Habits & Wellness Trackers (per-user)
+    wellnessByUser: {
+      'user-priya': buildDefaultUserWellness('user-priya'),
+      'user-arjun': buildDefaultUserWellness('user-arjun'),
+      'user-meera': buildDefaultUserWellness('user-meera'),
+    },
+    // Phase 5: Streaks, Rewards Store, Points
+    activeDatesByUser: {
+      'user-priya': buildRecentDateKeys(7, false),
+      'user-arjun': buildRecentDateKeys(5, true),
+      'user-meera': buildRecentDateKeys(9, true),
+    },
+    spentPointsByUser: {},
+    ownedRewardsByUser: {
+      'user-priya': ['rew-title-curious'],
+    },
+    equippedRewardsByUser: {
+      'user-priya': {
+        frame: '',
+        title: 'Curiosity Keeper',
+        theme: '',
+        decoration: '',
+      },
+    },
+    // Phase 6: Notifications, AI Suggestions, Reports
+    notifications: [
+      {
+        id: 'notif-1',
+        category: 'mysteryChallenge',
+        title: 'Today’s Mystery Awaits!',
+        message: 'Happy Family has a fresh Mystery Challenge ready whenever you feel curious.',
+        timeLabel: 'Just now',
+        read: false,
+      },
+      {
+        id: 'notif-2',
+        category: 'dailyNews',
+        title: 'Calm Daily Digest Ready',
+        message: 'Explore bite-sized science, environment, and community news at your own pace.',
+        timeLabel: 'Today',
+        read: false,
+      },
+      {
+        id: 'notif-3',
+        category: 'sleepCheckIn',
+        title: 'Gentle Evening Wind-Down',
+        message: 'Remember to rest comfortably tonight—check in whenever you wake up tomorrow.',
+        timeLabel: 'Yesterday',
+        read: true,
+      },
+    ],
+    rejectedAiIds: [],
+    contentReports: [],
+  }
+}
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (!raw) return buildInitialState()
+    const parsed = JSON.parse(raw)
+    return { ...buildInitialState(), ...parsed }
+  } catch {
+    return buildInitialState()
+  }
+}
+
+function generateUniqueRoomCode(existingRooms) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
+  const existingCodes = new Set(existingRooms.map((r) => r.code.toUpperCase()))
+  for (let attempt = 0; attempt < 50; attempt += 1) {
+    let code = 'SM'
+    for (let i = 0; i < 4; i += 1) {
+      code += chars[Math.floor(Math.random() * chars.length)]
+    }
+    if (!existingCodes.has(code)) return code
+  }
+  return `SM${Date.now().toString().slice(-4)}`
+}
+
+const AppContext = createContext(null)
+
+export function AppProvider({ children }) {
+  const [state, setState] = useState(loadState)
+  const [toasts, setToasts] = useState([])
+  const [isLoading, setIsLoading] = useState(false)
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state))
+    } catch {
+      // Ignore storage quota errors gracefully
+    }
+  }, [state])
+
+  const addToast = useCallback((message, type = 'success') => {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+    setToasts((prev) => [...prev, { id, message, type }])
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id))
+    }, 3600)
+  }, [])
+
+  const dismissToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id))
+  }, [])
+
+  const currentUser = state.users.find((u) => u.id === state.currentUserId) || null
+  const language = currentUser?.preferredLanguage || state.language || 'en'
+  const currentWellness = resolveUserWellness(state, currentUser?.id)
+  const getWellnessForUser = (userId) => resolveUserWellness(state, userId)
+  const userRooms = currentUser
+    ? state.rooms.filter((r) => r.memberIds.includes(currentUser.id))
+    : []
+
+  const setLanguage = (nextLang) => {
+    const normalized = nextLang === 'te' ? 'te' : 'en'
+    setState((prev) => ({
+      ...prev,
+      language: normalized,
+      users: prev.currentUserId
+        ? prev.users.map((u) =>
+            u.id === prev.currentUserId ? { ...u, preferredLanguage: normalized } : u
+          )
+        : prev.users,
+    }))
+    addToast(
+      normalized === 'te'
+        ? 'భాష తెలుగులోకి మార్చబడింది! వార్తలు, ప్రశ్నలు & పొడుపుకథలు ఇప్పుడు తెలుగులో కనిపిస్తాయి.'
+        : 'Language switched to English!',
+      'info'
+    )
+  }
+
+  const signUp = async ({ name, email, password, category, interests, avatarId, bio, preferredLanguage }) => {
+    const trimmedName = (name || '').trim()
+    const trimmedEmail = (email || '').trim().toLowerCase()
+
+    if (!trimmedName || trimmedName.length < 2) {
+      return { ok: false, error: 'Please enter your display name (at least 2 characters).' }
+    }
+    if (!trimmedEmail || !trimmedEmail.includes('@')) {
+      return { ok: false, error: 'Please enter a valid email address.' }
+    }
+    if (!password || password.length < 6) {
+      return { ok: false, error: 'Password should be at least 6 characters long.' }
+    }
+
+    const exists = state.users.some((u) => u.email.toLowerCase() === trimmedEmail)
+    if (exists) {
+      return { ok: false, error: 'An account with this email already exists. Try logging in instead.' }
+    }
+
+    setIsLoading(true)
+    try {
+      if (isSupabaseConfigured && supabase) {
+        const { error } = await supabase.auth.signUp({ email: trimmedEmail, password })
+        if (error) {
+          return { ok: false, error: error.message }
+        }
+      }
+
+      const todayKey = getTodayKey()
+      const newUser = {
+        id: `user-${Date.now()}`,
+        name: trimmedName,
+        email: trimmedEmail,
+        category: category || 'Individual',
+        avatarId: avatarId || 'av-sun',
+        preferredLanguage: preferredLanguage || state.language || 'en',
+        bio: (bio || '').trim() || 'Excited to explore daily knowledge and build calm habits!',
+        interests: interests && interests.length ? interests : ['news', 'puzzles', 'general_knowledge'],
+        points: 20,
+        weeklyPoints: 20,
+        currentStreak: 1,
+        longestStreak: 1,
+        lastStreakDate: todayKey,
+        streakPaused: false,
+        notificationPrefs: DEFAULT_NOTIFICATION_PREFS,
+        privacyPrefs: DEFAULT_PRIVACY_PREFS,
+        badges: ['Getting Started'],
+      }
+
+      setState((prev) => ({
+        ...prev,
+        users: [...prev.users, newUser],
+        currentUserId: newUser.id,
+        activeDatesByUser: {
+          ...prev.activeDatesByUser,
+          [newUser.id]: [todayKey],
+        },
+        wellnessByUser: {
+          ...prev.wellnessByUser,
+          [newUser.id]: buildDefaultUserWellness(newUser.id),
+        },
+      }))
+      addToast(`Welcome to StreakMates, ${newUser.name}!`, 'success')
+      return { ok: true, user: newUser }
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  const logIn = async ({ email, password }) => {
+    const trimmedEmail = (email || '').trim().toLowerCase()
+    if (!trimmedEmail || !password) {
+      return { ok: false, error: 'Please enter both email and password.' }
+    }
+
+    setIsLoading(true)
+    try {
+      if (isSupabaseConfigured && supabase) {
+        const { error } = await supabase.auth.signInWithPassword({ email: trimmedEmail, password })
+        if (error) {
+          return { ok: false, error: error.message }
+        }
+      }
+
+      const found = state.users.find((u) => u.email.toLowerCase() === trimmedEmail)
+      if (!found) {
+        return {
+          ok: false,
+          error: 'No matching account found in this browser. You can sign up or try one of the quick demo profiles below.',
+        }
+      }
+
+      setState((prev) => ({ ...prev, currentUserId: found.id }))
+      addToast(`Welcome back, ${found.name}!`, 'success')
+      return { ok: true, user: found }
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  const switchDemoUser = (userId) => {
+    const target = state.users.find((u) => u.id === userId)
+    if (!target) return
+    setState((prev) => ({ ...prev, currentUserId: target.id }))
+    addToast(`Signed in as ${target.name} (${target.category})`, 'info')
+  }
+
+  const logOut = async () => {
+    if (isSupabaseConfigured && supabase) {
+      await supabase.auth.signOut().catch(() => {})
+    }
+    setState((prev) => ({ ...prev, currentUserId: null }))
+    addToast('You have signed out. See you soon!', 'info')
+  }
+
+  const updateProfile = (updates) => {
+    if (!currentUser) return { ok: false, error: 'Not signed in.' }
+    if (updates.name !== undefined && updates.name.trim().length < 2) {
+      return { ok: false, error: 'Name must be at least 2 characters.' }
+    }
+    setState((prev) => ({
+      ...prev,
+      users: prev.users.map((u) =>
+        u.id === currentUser.id
+          ? {
+              ...u,
+              ...updates,
+              name: updates.name !== undefined ? updates.name.trim() : u.name,
+            }
+          : u
+      ),
+    }))
+    addToast('Profile updated cleanly!', 'success')
+    return { ok: true }
+  }
+
+  const createRoom = ({ name, type, description, autoSelectCategories, selectedCategories }) => {
+    if (!currentUser) return { ok: false, error: 'Please sign in to create a room.' }
+    const trimmedName = (name || '').trim()
+    if (trimmedName.length < 2) {
+      return { ok: false, error: 'Room name must be at least 2 characters.' }
+    }
+
+    const categories =
+      selectedCategories && selectedCategories.length
+        ? selectedCategories
+        : CHALLENGE_CATEGORIES.map((c) => c.id)
+
+    const code = generateUniqueRoomCode(state.rooms)
+    const newRoom = {
+      id: `room-${Date.now()}`,
+      name: trimmedName,
+      type: type || 'Family Room',
+      code,
+      creatorId: currentUser.id,
+      createdAt: new Date().toISOString().slice(0, 10),
+      isPaused: false,
+      roomStreakEnabled: true,
+      currentStreak: 1,
+      longestStreak: 1,
+      autoSelectCategories: autoSelectCategories ?? true,
+      selectedCategories: categories,
+      memberIds: [currentUser.id],
+      totalPoints: 0,
+      completedCount: 0,
+      achievements: ['Getting Started'],
+      description:
+        (description || '').trim() ||
+        'A warm private StreakMates space for shared daily discovery and gentle habits.',
+    }
+
+    setState((prev) => ({
+      ...prev,
+      rooms: [newRoom, ...prev.rooms],
+    }))
+    addToast(`Room "${newRoom.name}" created! Share code ${code} to invite others.`, 'success')
+    return { ok: true, room: newRoom }
+  }
+
+  const joinRoomByCode = (rawCode) => {
+    if (!currentUser) return { ok: false, error: 'Please sign in first.' }
+    const normalized = (rawCode || '').trim().toUpperCase()
+    if (!normalized) {
+      return { ok: false, error: 'Please enter a room code (e.g., FAM2026).' }
+    }
+
+    const room = state.rooms.find((r) => r.code.toUpperCase() === normalized)
+    if (!room) {
+      return { ok: false, error: `No room found with code "${normalized}". Please check and try again.` }
+    }
+
+    if (room.memberIds.includes(currentUser.id)) {
+      return { ok: false, error: `You are already a member of "${room.name}".` }
+    }
+
+    setState((prev) => ({
+      ...prev,
+      rooms: prev.rooms.map((r) =>
+        r.id === room.id ? { ...r, memberIds: [...r.memberIds, currentUser.id] } : r
+      ),
+    }))
+    addToast(`Joined "${room.name}"! You now share the same daily challenges.`, 'success')
+    return { ok: true, room }
+  }
+
+  const updateRoomSettings = (roomId, updates) => {
+    setState((prev) => ({
+      ...prev,
+      rooms: prev.rooms.map((r) => (r.id === roomId ? { ...r, ...updates } : r)),
+    }))
+    addToast('Room settings saved.', 'success')
+  }
+
+  const removeRoomMember = (roomId, memberId) => {
+    const room = state.rooms.find((r) => r.id === roomId)
+    if (!room) return
+    if (memberId === room.creatorId) {
+      addToast('The room creator cannot be removed directly.', 'error')
+      return
+    }
+    setState((prev) => ({
+      ...prev,
+      rooms: prev.rooms.map((r) =>
+        r.id === roomId
+          ? { ...r, memberIds: r.memberIds.filter((id) => id !== memberId) }
+          : r
+      ),
+    }))
+    addToast('Member removed from room.', 'info')
+  }
+
+  const leaveRoom = (roomId) => {
+    if (!currentUser) return
+    setState((prev) => ({
+      ...prev,
+      rooms: prev.rooms.map((r) =>
+        r.id === roomId
+          ? { ...r, memberIds: r.memberIds.filter((id) => id !== currentUser.id) }
+          : r
+      ),
+    }))
+    addToast('You left the room cleanly.', 'info')
+  }
+
+  const updateCurrentWellness = (updater, extraStateUpdater) => {
+    const uid = currentUser?.id || 'default'
+    setState((prev) => {
+      const currentW = resolveUserWellness(prev, uid)
+      const nextW = typeof updater === 'function' ? updater(currentW) : { ...currentW, ...updater }
+      const extra = extraStateUpdater ? extraStateUpdater(prev, nextW) : {}
+      return {
+        ...prev,
+        ...extra,
+        wellnessByUser: {
+          ...prev.wellnessByUser,
+          [uid]: nextW,
+        },
+      }
+    })
+  }
+
+  // Phase 1 & Phase 4 live habit / wellness helpers
+  const toggleHabitStatus = (habitId, nextStatus) => {
+    const today = getTodayKey()
+    const wasAwardedToday = currentWellness.habitPointDates?.[habitId] === today
+    const shouldAward = nextStatus === 'completed' && !wasAwardedToday
+
+    updateCurrentWellness(
+      (w) => {
+        const nextHabits = w.habits.map((h) => (h.id === habitId ? { ...h, status: nextStatus } : h))
+        const completedTotal = nextHabits.filter((h) => !h.paused && h.status === 'completed').length
+        const nextHist = w.habitWeeklyHistory.map((item, idx) =>
+          idx === w.habitWeeklyHistory.length - 1 ? { ...item, completed: completedTotal } : item
+        )
+        return {
+          ...w,
+          habits: nextHabits,
+          habitWeeklyHistory: nextHist,
+          habitPointDates: shouldAward
+            ? { ...(w.habitPointDates || {}), [habitId]: today }
+            : w.habitPointDates || {},
+        }
+      },
+      (prev) => {
+        if (!currentUser || nextStatus !== 'completed') return {}
+        return applyUserActivityUpdates(prev, currentUser.id, today, {
+          pointsDelta: shouldAward ? 10 : 0,
+        })
+      }
+    )
+
+    if (nextStatus === 'completed') {
+      addToast(
+        language === 'te'
+          ? shouldAward
+            ? 'భేష్! అలవాటు పూర్తయింది (+10 పాయింట్లు).'
+            : 'అలవాటు పూర్తయినట్లు గుర్తించబడింది!'
+          : shouldAward
+            ? 'Nice! Habit marked complete (+10 pts).'
+            : 'Habit marked complete!',
+        'success'
+      )
+    } else if (nextStatus === 'skipped') {
+      addToast(
+        language === 'te'
+          ? 'ఈరోజు ప్రశాంతంగా స్కిప్ చేయబడింది — ఎలాంటి ఒత్తిడి లేదు!'
+          : 'Habit skipped for today — no pressure!',
+        'info'
+      )
+    }
+  }
+
+  const addWaterGlass = (amount = 1) => {
+    const today = getTodayKey()
+    const nextGlasses = Math.max(0, currentWellness.waterGlasses + amount)
+    const hitGoal =
+      !currentWellness.waterGoalDisabled &&
+      currentWellness.waterGlasses < currentWellness.waterGoal &&
+      nextGlasses >= currentWellness.waterGoal
+
+    updateCurrentWellness(
+      (w) => {
+        const updated = Math.max(0, w.waterGlasses + amount)
+        return {
+          ...w,
+          waterGlasses: updated,
+          waterHistory: w.waterHistory.map((item, idx) =>
+            idx === w.waterHistory.length - 1 ? { ...item, glasses: updated } : item
+          ),
+        }
+      },
+      (prev) =>
+        currentUser ? applyUserActivityUpdates(prev, currentUser.id, today) : {}
+    )
+
+    addToast(
+      hitGoal
+        ? language === 'te'
+          ? '🎉 నేటి నీటి లక్ష్యం పూర్తయింది! ఆరోగ్యంగా ఉండండి.'
+          : '🎉 Daily hydration goal reached! Great gentle care.'
+        : language === 'te'
+          ? 'నీటి నమోదు అప్‌డేట్ అయింది!'
+          : 'Hydration updated!',
+      'success'
+    )
+  }
+
+  const nextFact = () => {
+    setState((prev) => ({
+      ...prev,
+      factIndex: (prev.factIndex + 1) % DEMO_DASHBOARD_PREVIEW.dailyFacts.length,
+    }))
+  }
+
+  const toggleSaveFact = (factId) => {
+    setState((prev) => {
+      const saved = prev.savedFactIds.includes(factId)
+      return {
+        ...prev,
+        savedFactIds: saved
+          ? prev.savedFactIds.filter((id) => id !== factId)
+          : [...prev.savedFactIds, factId],
+      }
+    })
+  }
+
+  const revealMysteryPreview = () => {
+    setState((prev) => ({ ...prev, mysteryRevealedToday: true }))
+    addToast('Mystery revealed!', 'info')
+  }
+
+  // Phase 2: Shared Room Challenge Actions
+  const completeRoomChallenge = ({ roomId, challengeId, responseText = '', points = 15, isWeekly = false }) => {
+    if (!currentUser) return
+    const room = state.rooms.find((r) => r.id === roomId)
+    if (!room) return
+    if (room.isPaused) {
+      addToast('This room is currently paused. Resume it in Room Settings whenever ready.', 'info')
+      return
+    }
+
+    const periodKey = isWeekly ? `week-${getTodayKey().slice(0, 7)}` : getTodayKey()
+    const alreadyDone = state.roomCompletions.some(
+      (c) =>
+        c.roomId === roomId &&
+        c.userId === currentUser.id &&
+        c.challengeId === challengeId &&
+        c.dateKey === periodKey &&
+        c.status === 'completed'
+    )
+    if (alreadyDone) return
+
+    const completion = {
+      id: `comp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      roomId,
+      userId: currentUser.id,
+      challengeId,
+      dateKey: periodKey,
+      status: 'completed',
+      responseText: responseText.trim(),
+      points,
+    }
+
+    setState((prev) => {
+      const filtered = prev.roomCompletions.filter(
+        (c) =>
+          !(
+            c.roomId === roomId &&
+            c.userId === currentUser.id &&
+            c.challengeId === challengeId &&
+            c.dateKey === periodKey
+          )
+      )
+      const nextCompletions = [...filtered, completion]
+
+      // Check dynamic room achievements & >=50% room streak
+      const todayKey = getTodayKey()
+      const roomDailyCount = nextCompletions.filter(
+        (c) => c.roomId === roomId && c.status === 'completed'
+      ).length
+      const todayActiveMembers = new Set([
+        ...nextCompletions
+          .filter((c) => c.roomId === roomId && c.dateKey === todayKey && c.status === 'completed')
+          .map((c) => c.userId),
+        ...prev.mysteryParticipations
+          .filter((p) => p.roomId === roomId && p.dateKey === todayKey)
+          .map((p) => p.userId),
+      ])
+
+      const extraBadges = ['Team Player']
+      if (challengeId.startsWith('bb-')) extraBadges.push('Brain Master')
+      if (challengeId.includes('riddle')) extraBadges.push('Riddle Solver')
+      const activityUpdates = applyUserActivityUpdates(prev, currentUser.id, todayKey, {
+        pointsDelta: points,
+        extraBadges,
+      })
+
+      return {
+        ...prev,
+        roomCompletions: nextCompletions,
+        ...activityUpdates,
+        rooms: prev.rooms.map((r) => {
+          if (r.id !== roomId) return r
+          const achievements = new Set(r.achievements || [])
+          if (roomDailyCount >= 3) achievements.add('Growing Together')
+          if (roomDailyCount >= 5) achievements.add('Team Spirit')
+          if (roomDailyCount >= 8) achievements.add('5-Category Explorers')
+          const hitsFiftyPct =
+            r.roomStreakEnabled &&
+            r.memberIds.length > 0 &&
+            todayActiveMembers.size / r.memberIds.length >= 0.5
+          const shouldIncrementRoomStreak = hitsFiftyPct && r.lastStreakDate !== todayKey
+          const nextRoomStreak = shouldIncrementRoomStreak ? r.currentStreak + 1 : r.currentStreak
+          return {
+            ...r,
+            totalPoints: r.totalPoints + points,
+            completedCount: r.completedCount + 1,
+            currentStreak: nextRoomStreak,
+            longestStreak: Math.max(r.longestStreak || 0, nextRoomStreak),
+            lastStreakDate: shouldIncrementRoomStreak ? todayKey : r.lastStreakDate,
+            achievements: Array.from(achievements),
+          }
+        }),
+      }
+    })
+
+    addToast(`Awesome! Completed shared challenge (+${points} pts for you & ${room.name}).`, 'success')
+  }
+
+  const skipRoomChallenge = ({ roomId, challengeId, isWeekly = false }) => {
+    if (!currentUser) return
+    const periodKey = isWeekly ? `week-${getTodayKey().slice(0, 7)}` : getTodayKey()
+    setState((prev) => {
+      const filtered = prev.roomCompletions.filter(
+        (c) =>
+          !(
+            c.roomId === roomId &&
+            c.userId === currentUser.id &&
+            c.challengeId === challengeId &&
+            c.dateKey === periodKey
+          )
+      )
+      return {
+        ...prev,
+        roomCompletions: [
+          ...filtered,
+          {
+            id: `skip-${Date.now()}`,
+            roomId,
+            userId: currentUser.id,
+            challengeId,
+            dateKey: periodKey,
+            status: 'skipped',
+            responseText: '',
+            points: 0,
+          },
+        ],
+      }
+    })
+    addToast('Skipped gently for today — no penalties!', 'info')
+  }
+
+  const createCustomChallenge = ({ roomId, title, categoryId, prompt, points = 15 }) => {
+    if (!currentUser) return { ok: false, error: 'Please sign in first.' }
+    const cleanTitle = (title || '').trim()
+    const cleanPrompt = (prompt || '').trim()
+    if (cleanTitle.length < 3) {
+      return { ok: false, error: 'Please enter a challenge title (at least 3 characters).' }
+    }
+    if (cleanPrompt.length < 5) {
+      return { ok: false, error: 'Please enter a short prompt or question for your room.' }
+    }
+
+    const newChallenge = {
+      id: `custom-${Date.now()}`,
+      roomId,
+      creatorId: currentUser.id,
+      categoryId: categoryId || 'fun_together',
+      subtype: 'Custom Room Challenge',
+      title: cleanTitle,
+      prompt: cleanPrompt,
+      interaction: 'share',
+      reflectionPrompt: 'Share your answer with the room:',
+      points: Number(points) || 15,
+      createdAt: getTodayKey(),
+    }
+
+    setState((prev) => {
+      const targetRoom = prev.rooms.find((r) => r.id === roomId)
+      const nextNotifications = createGentleNotification(prev, currentUser, {
+        category: 'roomActivities',
+        title: `✨ New Challenge in ${targetRoom?.name || 'Your Room'}`,
+        message: `"${cleanTitle}" was added for every member to enjoy anytime!`,
+      })
+      return {
+        ...prev,
+        customRoomChallenges: [newChallenge, ...prev.customRoomChallenges],
+        notifications: nextNotifications,
+        rooms: prev.rooms.map((r) => {
+          if (r.id !== roomId) return r
+          const achievements = new Set(r.achievements || [])
+          achievements.add('Custom Creator')
+          return { ...r, achievements: Array.from(achievements) }
+        }),
+      }
+    })
+    addToast(`Added "${cleanTitle}" for everyone in this room!`, 'success')
+    return { ok: true, challenge: newChallenge }
+  }
+
+  const revealRoomMystery = (roomId) => {
+    if (!currentUser) return
+    const key = `${currentUser.id}:${roomId}:${getTodayKey()}`
+    setState((prev) => ({
+      ...prev,
+      mysteryReveals: { ...prev.mysteryReveals, [key]: true },
+      mysteryRevealedToday: true,
+    }))
+  }
+
+  const participateRoomMystery = ({ roomId, mysteryId, selectedIndex, isCorrect, points = 20, teamBonus = 15 }) => {
+    if (!currentUser) return
+    const room = state.rooms.find((r) => r.id === roomId)
+    if (!room) return
+    if (room.isPaused) {
+      addToast('This room is currently paused. Resume it to participate.', 'info')
+      return
+    }
+
+    const today = getTodayKey()
+    const already = state.mysteryParticipations.some(
+      (p) => p.roomId === roomId && p.dateKey === today && p.userId === currentUser.id
+    )
+    if (already) return
+
+    setState((prev) => {
+      const existingToday = prev.mysteryParticipations.filter(
+        (p) => p.roomId === roomId && p.dateKey === today
+      )
+      const nextParticipantCount = existingToday.length + 1
+      const qualifiesForTeamBonus =
+        room.memberIds.length >= 2 &&
+        nextParticipantCount / room.memberIds.length >= 0.5
+      const alreadyAwardedTeamBonus = existingToday.some((p) => p.teamBonusAwarded)
+      const grantBonusNow = qualifiesForTeamBonus && !alreadyAwardedTeamBonus
+
+      const newEntry = {
+        roomId,
+        dateKey: today,
+        mysteryId,
+        userId: currentUser.id,
+        selectedIndex,
+        isCorrect,
+        pointsAwarded: points,
+        teamBonusAwarded: qualifiesForTeamBonus,
+      }
+
+      const updatedParticipations = [
+        ...prev.mysteryParticipations.map((p) =>
+          p.roomId === roomId && p.dateKey === today && qualifiesForTeamBonus
+            ? { ...p, teamBonusAwarded: true }
+            : p
+        ),
+        newEntry,
+      ]
+
+      const bonusRecipients = new Set(
+        grantBonusNow
+          ? [...existingToday.map((p) => p.userId), currentUser.id]
+          : alreadyAwardedTeamBonus
+            ? [currentUser.id]
+            : []
+      )
+
+      const activityUpdates = applyUserActivityUpdates(prev, currentUser.id, today, {
+        extraBadges: ['Mystery Challenge Master'],
+      })
+      const updatedUsers = activityUpdates.users.map((u) => {
+        let delta = 0
+        if (u.id === currentUser.id) delta += points
+        if (bonusRecipients.has(u.id)) delta += teamBonus
+        if (!delta) return u
+        return { ...u, points: u.points + delta, weeklyPoints: u.weeklyPoints + delta }
+      })
+
+      const roomTotalDelta = points + (grantBonusNow ? teamBonus * bonusRecipients.size : alreadyAwardedTeamBonus ? teamBonus : 0)
+      const nextNotifications = grantBonusNow
+        ? createGentleNotification(
+            { ...prev, notifications: activityUpdates.notifications },
+            currentUser,
+            {
+              category: 'mysteryChallenge',
+              title: `🎉 ${room.name} Team Bonus Unlocked!`,
+              message: `50%+ participation on today's Mystery Challenge earned everyone a +${teamBonus} pt bonus.`,
+            }
+          )
+        : activityUpdates.notifications
+
+      return {
+        ...prev,
+        mysteryParticipations: updatedParticipations,
+        activeDatesByUser: activityUpdates.activeDatesByUser,
+        notifications: nextNotifications,
+        users: updatedUsers,
+        rooms: prev.rooms.map((r) => {
+          if (r.id !== roomId) return r
+          const achievements = new Set(r.achievements || [])
+          achievements.add('Mystery Explorers')
+          if (qualifiesForTeamBonus) achievements.add('Team Spirit')
+          return {
+            ...r,
+            totalPoints: r.totalPoints + roomTotalDelta,
+            completedCount: r.completedCount + 1,
+            achievements: Array.from(achievements),
+          }
+        }),
+      }
+    })
+
+    const nextCount =
+      state.mysteryParticipations.filter((p) => p.roomId === roomId && p.dateKey === today).length + 1
+    const teamBonusHit = room.memberIds.length >= 2 && nextCount / room.memberIds.length >= 0.5
+    addToast(
+      teamBonusHit
+        ? `Mystery solved! +${points} pts AND +${teamBonus} Team Bonus unlocked for ${room.name}!`
+        : `Great curiosity! Earned +${points} pts on today’s Mystery Challenge.`,
+      'success'
+    )
+  }
+
+  const getRoomProgress = (roomId) => {
+    const room = state.rooms.find((r) => r.id === roomId)
+    if (!room) return null
+    const today = getTodayKey()
+    const { dailyChallenges } = getRoomChallengesForDate(
+      room,
+      today,
+      state.customRoomChallenges
+    )
+    const todayCompletions = state.roomCompletions.filter(
+      (c) => c.roomId === roomId && c.dateKey === today && c.status === 'completed'
+    )
+    const todayMystery = state.mysteryParticipations.filter(
+      (p) => p.roomId === roomId && p.dateKey === today
+    )
+
+    const members = room.memberIds
+      .map((memberId) => {
+        const user = state.users.find((u) => u.id === memberId)
+        if (!user) return null
+        const memberComps = todayCompletions.filter((c) => c.userId === memberId)
+        const mysteryDone = todayMystery.some((p) => p.userId === memberId)
+        const todayRoomPts =
+          memberComps.reduce((sum, c) => sum + c.points, 0) +
+          (mysteryDone ? todayMystery.find((p) => p.userId === memberId).pointsAwarded : 0)
+
+        return {
+          ...user,
+          completedTodayCount: memberComps.length,
+          participatedMystery: mysteryDone,
+          todayRoomPts,
+        }
+      })
+      .filter(Boolean)
+
+    const totalPossible = Math.max(1, dailyChallenges.length * Math.max(1, members.length))
+    const completedSlots = members.reduce((sum, m) => sum + m.completedTodayCount, 0)
+    const completionPct = Math.min(100, Math.round((completedSlots / totalPossible) * 100))
+
+    return {
+      dailyChallenges,
+      members,
+      completedSlots,
+      totalPossible,
+      completionPct,
+      mysteryParticipants: todayMystery,
+      teamBonusUnlocked:
+        members.length >= 2 && todayMystery.length / members.length >= 0.5,
+    }
+  }
+
+  const setSleepCheckIn = (choice) => {
+    const today = getTodayKey()
+    updateCurrentWellness(
+      { sleepScheduleFollowed: choice },
+      (prev) =>
+        currentUser
+          ? applyUserActivityUpdates(prev, currentUser.id, today, {
+              extraBadges: choice === 'Yes, mostly' ? ['Sleep Routine Champion'] : [],
+            })
+          : {}
+    )
+    addToast(
+      language === 'te'
+        ? 'ఈరోజు నిద్ర చెక్-ఇన్ సేవ్ చేసినందుకు ధన్యవాదాలు!'
+        : 'Thanks for checking in on your rest today!',
+      'success'
+    )
+  }
+
+  const toggleStreakPause = () => {
+    if (!currentUser) return
+    const nextPaused = !currentUser.streakPaused
+    updateProfile({ streakPaused: nextPaused })
+    addToast(
+      nextPaused
+        ? 'Streak tracking paused. Your earned badges stay safe!'
+        : 'Streak tracking resumed!',
+      'info'
+    )
+  }
+
+  // Phase 3: Knowledge Hub Actions
+  const markNewsExplored = (articleOrId, headlineFallback = '') => {
+    if (!currentUser) return
+    const articleId = typeof articleOrId === 'string' ? articleOrId : articleOrId?.id
+    const headline =
+      typeof articleOrId === 'object' && articleOrId?.headline ? articleOrId.headline : headlineFallback
+    if (!articleId) return
+    if (state.completedNewsIds.includes(articleId)) {
+      addToast('You already explored this news digest!', 'info')
+      return
+    }
+    const today = getTodayKey()
+    setState((prev) => {
+      const activityUpdates = applyUserActivityUpdates(prev, currentUser.id, today, {
+        pointsDelta: 10,
+        extraBadges: ['News Reader'],
+      })
+      return {
+        ...prev,
+        completedNewsIds: [...prev.completedNewsIds, articleId],
+        exploredNewsById: headline
+          ? { ...(prev.exploredNewsById || {}), [articleId]: headline }
+          : prev.exploredNewsById || {},
+        ...activityUpdates,
+      }
+    })
+    addToast('Article explored! Earned +10 pts & News Reader progress.', 'success')
+  }
+
+  const recordQuizAttempt = ({ roomId = null, category, difficulty, score, totalQuestions }) => {
+    if (!currentUser) return
+    const today = getTodayKey()
+    const pointsEarned = Math.max(10, score * 5 + 5)
+    const attempt = {
+      id: `quiz-${Date.now()}`,
+      userId: currentUser.id,
+      roomId,
+      category,
+      difficulty,
+      score,
+      totalQuestions,
+      dateKey: today,
+      pointsEarned,
+    }
+
+    setState((prev) => {
+      const extraBadges = ['Knowledge Explorer']
+      if (category === 'Science') extraBadges.push('Science Explorer')
+      if (category === 'History') extraBadges.push('History Expert')
+      const activityUpdates = applyUserActivityUpdates(prev, currentUser.id, today, {
+        pointsDelta: pointsEarned,
+        extraBadges,
+      })
+      return {
+        ...prev,
+        quizAttempts: [attempt, ...prev.quizAttempts],
+        ...activityUpdates,
+        rooms: roomId
+          ? prev.rooms.map((r) =>
+              r.id === roomId
+                ? {
+                    ...r,
+                    totalPoints: r.totalPoints + pointsEarned,
+                    completedCount: r.completedCount + 1,
+                  }
+                : r
+            )
+          : prev.rooms,
+      }
+    })
+    addToast(`Quiz finished! Earned +${pointsEarned} pts (zero negative marking).`, 'success')
+  }
+
+  // Phase 4: Personal Habits & Wellness Actions
+  const addHabit = ({ title, category }) => {
+    const clean = (title || '').trim()
+    if (clean.length < 2) {
+      return {
+        ok: false,
+        error:
+          language === 'te'
+            ? 'దయచేసి అలవాటు పేరు రాయండి (కనీసం 2 అక్షరాలు).'
+            : 'Please enter a habit name (at least 2 characters).',
+      }
+    }
+    const newHabit = {
+      id: `hab-${Date.now()}`,
+      title: clean,
+      category: category || 'Personal',
+      status: 'pending',
+      paused: false,
+    }
+    updateCurrentWellness((w) => ({ ...w, habits: [newHabit, ...w.habits] }))
+    addToast(
+      language === 'te'
+        ? `మీ అలవాట్లలో "${clean}" చేర్చబడింది.`
+        : `Added "${clean}" to your habits.`,
+      'success'
+    )
+    return { ok: true }
+  }
+
+  const editHabit = (habitId, updates) => {
+    updateCurrentWellness((w) => ({
+      ...w,
+      habits: w.habits.map((h) => (h.id === habitId ? { ...h, ...updates } : h)),
+    }))
+    addToast(language === 'te' ? 'అలవాటు అప్‌డేట్ అయింది.' : 'Habit updated.', 'success')
+  }
+
+  const deleteHabit = (habitId) => {
+    updateCurrentWellness((w) => ({
+      ...w,
+      habits: w.habits.filter((h) => h.id !== habitId),
+    }))
+    addToast(language === 'te' ? 'అలవాటు తొలగించబడింది.' : 'Habit removed cleanly.', 'info')
+  }
+
+  const logSteps = (stepsValue) => {
+    const today = getTodayKey()
+    const num = Math.max(0, Number(stepsValue) || 0)
+    updateCurrentWellness(
+      (w) => ({
+        ...w,
+        stepsToday: num,
+        stepHistory: w.stepHistory.map((item, idx) =>
+          idx === w.stepHistory.length - 1 ? { ...item, steps: num } : item
+        ),
+      }),
+      (prev, nextW) => {
+        if (!currentUser) return {}
+        return applyUserActivityUpdates(prev, currentUser.id, today, {
+          extraBadges: num >= nextW.stepsGoal ? ['Walking Star'] : [],
+        })
+      }
+    )
+    addToast(
+      language === 'te'
+        ? `ఈరోజు ${num.toLocaleString()} అడుగులు నమోదయ్యాయి!`
+        : `Logged ${num.toLocaleString()} steps today!`,
+      'success'
+    )
+  }
+
+  const updateStepsGoal = (goal) => {
+    const num = Math.max(500, Number(goal) || 7000)
+    updateCurrentWellness({ stepsGoal: num })
+    addToast(
+      language === 'te'
+        ? `రోజువారీ అడుగుల లక్ష్యం ${num.toLocaleString()} కి సెట్ చేయబడింది.`
+        : `Daily step goal set to ${num.toLocaleString()}.`,
+      'success'
+    )
+  }
+
+  const updateWaterSettings = (updates) => {
+    updateCurrentWellness(updates)
+    addToast(
+      language === 'te' ? 'నీటి ట్రాకర్ సెట్టింగ్స్ సేవ్ అయ్యాయి.' : 'Water tracker settings saved.',
+      'success'
+    )
+  }
+
+  const logSleepEntry = ({ preferredBedtime, preferredWakeup, actualBedtime, actualWakeup, goalHours, followed }) => {
+    const today = getTodayKey()
+    const parseMins = (hhmm) => {
+      const [h, m] = (hhmm || '22:30').split(':').map(Number)
+      return (h || 0) * 60 + (m || 0)
+    }
+    let start = parseMins(actualBedtime)
+    let end = parseMins(actualWakeup)
+    if (end <= start) end += 24 * 60
+    const durationHours = Number(((end - start) / 60).toFixed(1))
+
+    updateCurrentWellness(
+      (w) => ({
+        ...w,
+        sleepSchedule: {
+          preferredBedtime,
+          preferredWakeup,
+          actualBedtime,
+          actualWakeup,
+          goalHours: Number(goalHours) || 8,
+        },
+        sleepScheduleFollowed: followed,
+        sleepHistory: w.sleepHistory.map((item, idx) =>
+          idx === w.sleepHistory.length - 1
+            ? { ...item, hours: durationHours, followed: followed === 'Yes, mostly' }
+            : item
+        ),
+      }),
+      (prev) => {
+        if (!currentUser) return {}
+        return applyUserActivityUpdates(prev, currentUser.id, today, {
+          extraBadges: followed === 'Yes, mostly' ? ['Sleep Routine Champion'] : [],
+        })
+      }
+    )
+    addToast(
+      language === 'te'
+        ? `నిద్ర లాగ్ సేవ్ అయింది (~${durationHours} గం). జాగ్రత్తగా విశ్రాంతి తీసుకోండి!`
+        : `Sleep log saved (~${durationHours}h rest). Take gentle care!`,
+      'success'
+    )
+  }
+
+  const resetDailyWellness = () => {
+    updateCurrentWellness((w) => ({
+      ...w,
+      habits: w.habits.map((h) => (h.paused ? h : { ...h, status: 'pending' })),
+      waterGlasses: 0,
+      stepsToday: 0,
+      sleepScheduleFollowed: null,
+    }))
+    addToast(
+      language === 'te'
+        ? 'కొత్త రోజు కోసం నేటి అలవాట్లు & ట్రాకర్లు రీసెట్ అయ్యాయి — మీ బ్యాడ్జ్‌లు భద్రంగా ఉన్నాయి!'
+        : 'Started a fresh day for habits & trackers — your badges and history stay safe!',
+      'info'
+    )
+  }
+
+  // Phase 5: Digital Reward Store Actions
+  const getAvailableStorePoints = () => {
+    if (!currentUser) return 0
+    const spent = state.spentPointsByUser?.[currentUser.id] || 0
+    return Math.max(0, currentUser.points - spent)
+  }
+
+  const purchaseReward = (reward) => {
+    if (!currentUser) return
+    const owned = state.ownedRewardsByUser?.[currentUser.id] || []
+    if (owned.includes(reward.id)) {
+      addToast('You already own this reward!', 'info')
+      return
+    }
+    const available = getAvailableStorePoints()
+    if (available < reward.cost) {
+      addToast(`You need ${reward.cost - available} more points to unlock this.`, 'error')
+      return
+    }
+
+    setState((prev) => {
+      const prevOwned = prev.ownedRewardsByUser?.[currentUser.id] || []
+      const prevSpent = prev.spentPointsByUser?.[currentUser.id] || 0
+      const updatedUsers =
+        reward.type === 'badge'
+          ? prev.users.map((u) =>
+              u.id === currentUser.id
+                ? { ...u, badges: Array.from(new Set([...(u.badges || []), reward.value])) }
+                : u
+            )
+          : prev.users
+
+      const nextNotifications = createGentleNotification(prev, currentUser, {
+        category: 'achievements',
+        title: `${reward.preview} Reward Unlocked!`,
+        message: `You unlocked "${reward.name}" with your earned StreakMates points.`,
+      })
+
+      return {
+        ...prev,
+        users: updatedUsers,
+        notifications: nextNotifications,
+        spentPointsByUser: {
+          ...prev.spentPointsByUser,
+          [currentUser.id]: prevSpent + reward.cost,
+        },
+        ownedRewardsByUser: {
+          ...prev.ownedRewardsByUser,
+          [currentUser.id]: [...prevOwned, reward.id],
+        },
+      }
+    })
+    addToast(`Unlocked "${reward.name}"! Tap Equip anytime.`, 'success')
+  }
+
+  const equipReward = (reward) => {
+    if (!currentUser) return
+    if (reward.type === 'avatar') {
+      updateProfile({ avatarId: reward.value })
+      return
+    }
+    if (reward.type === 'badge') {
+      addToast('Special badge is already showcased on your profile!', 'info')
+      return
+    }
+    setState((prev) => {
+      const currentEquipped = prev.equippedRewardsByUser?.[currentUser.id] || {}
+      const isSame = currentEquipped[reward.type] === reward.value
+      return {
+        ...prev,
+        equippedRewardsByUser: {
+          ...prev.equippedRewardsByUser,
+          [currentUser.id]: {
+            ...currentEquipped,
+            [reward.type]: isSame ? '' : reward.value,
+          },
+        },
+      }
+    })
+    addToast(`Updated your equipped ${reward.type}!`, 'success')
+  }
+
+  // Phase 6: Notifications, AI Suggestions & Content Reports
+  const markNotificationRead = (notifId) => {
+    setState((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) => (n.id === notifId ? { ...n, read: true } : n)),
+    }))
+  }
+
+  const markAllNotificationsRead = () => {
+    setState((prev) => ({
+      ...prev,
+      notifications: prev.notifications.map((n) => ({ ...n, read: true })),
+    }))
+  }
+
+  const rejectAiSuggestion = (sugId) => {
+    setState((prev) => ({
+      ...prev,
+      rejectedAiIds: [...prev.rejectedAiIds, sugId],
+    }))
+    addToast('Skipped suggestion — showing fresh ideas!', 'info')
+  }
+
+  const submitContentReport = ({ targetType, targetId, reason, details }) => {
+    if (!currentUser) return
+    setState((prev) => ({
+      ...prev,
+      contentReports: [
+        ...prev.contentReports,
+        {
+          id: `rep-${Date.now()}`,
+          reporterId: currentUser.id,
+          targetType,
+          targetId,
+          reason,
+          details,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    }))
+    addToast('Thank you! Your report has been saved for review.', 'success')
+  }
+
+  const resetDemoData = () => {
+    const fresh = buildInitialState()
+    setState(fresh)
+    addToast('Demo data has been reset to defaults.', 'info')
+  }
+
+  return (
+    <AppContext.Provider
+      value={{
+        state,
+        language,
+        setLanguage,
+        currentUser,
+        currentWellness,
+        getWellnessForUser,
+        userRooms,
+        toasts,
+        isLoading,
+        isSupabaseConfigured,
+        addToast,
+        dismissToast,
+        signUp,
+        logIn,
+        switchDemoUser,
+        logOut,
+        updateProfile,
+        createRoom,
+        joinRoomByCode,
+        updateRoomSettings,
+        removeRoomMember,
+        leaveRoom,
+        toggleHabitStatus,
+        addWaterGlass,
+        nextFact,
+        toggleSaveFact,
+        revealMysteryPreview,
+        completeRoomChallenge,
+        skipRoomChallenge,
+        createCustomChallenge,
+        revealRoomMystery,
+        participateRoomMystery,
+        getRoomProgress,
+        setSleepCheckIn,
+        toggleStreakPause,
+        markNewsExplored,
+        recordQuizAttempt,
+        addHabit,
+        editHabit,
+        deleteHabit,
+        logSteps,
+        updateStepsGoal,
+        updateWaterSettings,
+        logSleepEntry,
+        resetDailyWellness,
+        getAvailableStorePoints,
+        purchaseReward,
+        equipReward,
+        markNotificationRead,
+        markAllNotificationsRead,
+        rejectAiSuggestion,
+        submitContentReport,
+        resetDemoData,
+      }}
+    >
+      {children}
+    </AppContext.Provider>
+  )
+}
+
+export function useApp() {
+  const ctx = useContext(AppContext)
+  if (!ctx) throw new Error('useApp must be used inside AppProvider')
+  return ctx
+}
