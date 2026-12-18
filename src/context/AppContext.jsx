@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react'
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react'
 import {
   INITIAL_USERS,
   INITIAL_ROOMS,
@@ -6,6 +6,16 @@ import {
   CHALLENGE_CATEGORIES,
 } from '../data/demoData'
 import { isSupabaseConfigured, supabase } from '../lib/supabaseClient'
+import {
+  DEFAULT_NOTIFICATION_PREFS,
+  DEFAULT_PRIVACY_PREFS,
+  filterSwitchableProfiles,
+  getLinkedParentId,
+  isDemoProfile,
+  sanitizeLoadedState,
+  selectSupabaseAccountProfiles,
+  toSupabaseProfilePayload,
+} from '../lib/profileHelpers'
 import {
   getTodayKey,
   getRoomChallengesForDate,
@@ -98,29 +108,6 @@ function applyUserActivityUpdates(prev, userId, dateKey, { pointsDelta = 0, extr
   }
 }
 
-const DEFAULT_NOTIFICATION_PREFS = {
-  enabled: true,
-  preferredTime: '08:30',
-  frequency: 'gentle',
-  categories: {
-    dailyChallenges: true,
-    mysteryChallenge: true,
-    dailyNews: true,
-    didYouKnow: true,
-    roomActivities: true,
-    quizzes: true,
-    sleepCheckIn: true,
-    achievements: true,
-    streakMilestones: true,
-  },
-}
-
-const DEFAULT_PRIVACY_PREFS = {
-  profileVisibility: 'rooms',
-  hideLeaderboardRank: false,
-  allowRoomInvites: true,
-}
-
 function buildDefaultUserWellness(userId = 'default') {
   const presets = {
     'user-priya': { steps: 4200, goal: 7000, water: 4, sleepHours: 7.9 },
@@ -200,7 +187,9 @@ function buildInitialState() {
 
   return {
     language: 'en',
-    users: INITIAL_USERS,
+    isDemoMode: false,
+    authUserId: null,
+    users: [],
     currentUserId: null,
     rooms: INITIAL_ROOMS,
     habits: DEMO_DASHBOARD_PREVIEW.initialHabits,
@@ -345,14 +334,26 @@ function buildInitialState() {
   }
 }
 
+function buildDemoState(targetUserId = 'user-priya') {
+  const initial = buildInitialState()
+  return {
+    ...initial,
+    isDemoMode: true,
+    authUserId: null,
+    users: INITIAL_USERS.map((u) => ({ ...u, isDemo: true })),
+    currentUserId: targetUserId,
+  }
+}
+
 function loadState() {
+  const initial = buildInitialState()
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return buildInitialState()
+    if (!raw) return initial
     const parsed = JSON.parse(raw)
-    return { ...buildInitialState(), ...parsed }
+    return sanitizeLoadedState(parsed, initial)
   } catch {
-    return buildInitialState()
+    return initial
   }
 }
 
@@ -375,6 +376,12 @@ export function AppProvider({ children }) {
   const [state, setState] = useState(loadState)
   const [toasts, setToasts] = useState([])
   const [isLoading, setIsLoading] = useState(false)
+  const stateRef = useRef(state)
+  const authActionInProgressRef = useRef(false)
+
+  useEffect(() => {
+    stateRef.current = state
+  }, [state])
 
   useEffect(() => {
     try {
@@ -396,7 +403,120 @@ export function AppProvider({ children }) {
     setToasts((prev) => prev.filter((t) => t.id !== id))
   }, [])
 
-  const currentUser = state.users.find((u) => u.id === state.currentUserId) || null
+  const loadAndActivateSupabaseUser = useCallback(
+    async (authUser, { showWelcomeToast = false, preferredActiveId = null } = {}) => {
+      if (!authUser?.id || !isSupabaseConfigured || !supabase) return null
+
+      let rows = []
+      const { data: allRows, error: selectError } = await supabase.from('profiles').select('*')
+      if (!selectError && Array.isArray(allRows)) {
+        rows = allRows
+      } else {
+        const { data: ownOnly } = await supabase
+          .from('profiles')
+          .select('*')
+          .eq('id', authUser.id)
+        if (Array.isArray(ownOnly)) rows = ownOnly
+      }
+
+      const todayKey = getTodayKey()
+      const { ownProfile, profiles } = selectSupabaseAccountProfiles({
+        rows,
+        authUser,
+        existingUsers: stateRef.current.users,
+        todayKey,
+      })
+
+      if (ownProfile && !rows.some((r) => r.id === authUser.id)) {
+        try {
+          await supabase
+            .from('profiles')
+            .upsert(toSupabaseProfilePayload(ownProfile), { onConflict: 'id' })
+        } catch {
+          // Ignore profile sync errors if RLS/session is still initializing
+        }
+      }
+
+      setState((prev) => {
+        const activeId =
+          preferredActiveId && profiles.some((p) => p.id === preferredActiveId)
+            ? preferredActiveId
+            : prev.currentUserId && profiles.some((p) => p.id === prev.currentUserId)
+              ? prev.currentUserId
+              : ownProfile.id
+
+        const nextActiveDates = { ...prev.activeDatesByUser }
+        const nextWellness = { ...prev.wellnessByUser }
+        profiles.forEach((p) => {
+          if (!nextActiveDates[p.id]) nextActiveDates[p.id] = [todayKey]
+          if (!nextWellness[p.id]) nextWellness[p.id] = buildDefaultUserWellness(p.id)
+        })
+
+        return {
+          ...prev,
+          isDemoMode: false,
+          authUserId: authUser.id,
+          users: profiles,
+          currentUserId: activeId,
+          activeDatesByUser: nextActiveDates,
+          wellnessByUser: nextWellness,
+        }
+      })
+
+      if (showWelcomeToast && ownProfile) {
+        addToast(`Welcome back, ${ownProfile.name}!`, 'success')
+      }
+
+      return ownProfile
+    },
+    [addToast]
+  )
+
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return undefined
+    let active = true
+
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!active) return
+        if (data?.session?.user) {
+          loadAndActivateSupabaseUser(data.session.user)
+        }
+      })
+      .catch(() => {})
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!active) return
+      if (event === 'SIGNED_OUT') {
+        setState((prev) => ({
+          ...prev,
+          isDemoMode: false,
+          authUserId: null,
+          currentUserId: null,
+          users: prev.users.filter((u) => !isDemoProfile(u)),
+        }))
+        return
+      }
+      if (authActionInProgressRef.current) return
+      if ((event === 'SIGNED_IN' || event === 'USER_UPDATED') && session?.user) {
+        loadAndActivateSupabaseUser(session.user)
+      }
+    })
+
+    return () => {
+      active = false
+      authListener?.subscription?.unsubscribe()
+    }
+  }, [loadAndActivateSupabaseUser])
+
+  const switchableUsers = filterSwitchableProfiles({
+    users: state.users,
+    currentUserId: state.currentUserId,
+    authUserId: state.authUserId,
+    isDemoMode: state.isDemoMode,
+  })
+  const currentUser = switchableUsers.find((u) => u.id === state.currentUserId) || null
   const language = currentUser?.preferredLanguage || state.language || 'en'
   const currentWellness = resolveUserWellness(state, currentUser?.id)
   const getWellnessForUser = (userId) => resolveUserWellness(state, userId)
@@ -437,30 +557,64 @@ export function AppProvider({ children }) {
       return { ok: false, error: 'Password should be at least 6 characters long.' }
     }
 
-    const exists = state.users.some((u) => u.email.toLowerCase() === trimmedEmail)
-    if (exists) {
-      return { ok: false, error: 'An account with this email already exists. Try logging in instead.' }
+    if (!isSupabaseConfigured) {
+      const exists = state.users.some(
+        (u) => !isDemoProfile(u) && u.email.toLowerCase() === trimmedEmail
+      )
+      if (exists) {
+        return { ok: false, error: 'An account with this email already exists. Try logging in instead.' }
+      }
     }
 
+    const todayKey = getTodayKey()
+    const resolvedCategory = category || 'Individual'
+    const resolvedAvatarId = avatarId || 'av-sun'
+    const resolvedLanguage = preferredLanguage || state.language || 'en'
+    const resolvedBio =
+      (bio || '').trim() || 'Excited to explore daily knowledge and build calm habits!'
+    const resolvedInterests =
+      interests && interests.length ? interests : ['news', 'puzzles', 'general_knowledge']
+
     setIsLoading(true)
+    authActionInProgressRef.current = true
     try {
+      let supabaseAuthUser = null
+      let supabaseSession = null
+
       if (isSupabaseConfigured && supabase) {
-        const { error } = await supabase.auth.signUp({ email: trimmedEmail, password })
+        const { data, error } = await supabase.auth.signUp({
+          email: trimmedEmail,
+          password,
+          options: {
+            data: {
+              display_name: trimmedName,
+              category: resolvedCategory,
+              avatar_id: resolvedAvatarId,
+              preferred_language: resolvedLanguage,
+              bio: resolvedBio,
+              interests: resolvedInterests,
+            },
+          },
+        })
         if (error) {
           return { ok: false, error: error.message }
         }
+        if (data?.user?.identities && data.user.identities.length === 0) {
+          return { ok: false, error: 'An account with this email already exists. Try logging in instead.' }
+        }
+        supabaseAuthUser = data?.user || null
+        supabaseSession = data?.session || null
       }
 
-      const todayKey = getTodayKey()
       const newUser = {
-        id: `user-${Date.now()}`,
+        id: supabaseAuthUser?.id || `user-${Date.now()}`,
         name: trimmedName,
         email: trimmedEmail,
-        category: category || 'Individual',
-        avatarId: avatarId || 'av-sun',
-        preferredLanguage: preferredLanguage || state.language || 'en',
-        bio: (bio || '').trim() || 'Excited to explore daily knowledge and build calm habits!',
-        interests: interests && interests.length ? interests : ['news', 'puzzles', 'general_knowledge'],
+        category: resolvedCategory,
+        avatarId: resolvedAvatarId,
+        preferredLanguage: resolvedLanguage,
+        bio: resolvedBio,
+        interests: resolvedInterests,
         points: 20,
         weeklyPoints: 20,
         currentStreak: 1,
@@ -470,24 +624,45 @@ export function AppProvider({ children }) {
         notificationPrefs: DEFAULT_NOTIFICATION_PREFS,
         privacyPrefs: DEFAULT_PRIVACY_PREFS,
         badges: ['Getting Started'],
+        parentUserId: null,
+        isChildProfile: false,
+        isDemo: false,
       }
 
-      setState((prev) => ({
-        ...prev,
-        users: [...prev.users, newUser],
-        currentUserId: newUser.id,
-        activeDatesByUser: {
-          ...prev.activeDatesByUser,
-          [newUser.id]: [todayKey],
-        },
-        wellnessByUser: {
-          ...prev.wellnessByUser,
-          [newUser.id]: buildDefaultUserWellness(newUser.id),
-        },
-      }))
+      if (isSupabaseConfigured && supabase && supabaseAuthUser && supabaseSession) {
+        try {
+          await supabase
+            .from('profiles')
+            .upsert(toSupabaseProfilePayload(newUser), { onConflict: 'id' })
+        } catch {
+          // Non-fatal: local profile state still activates immediately
+        }
+      }
+
+      setState((prev) => {
+        const linkedChildren = prev.users.filter(
+          (u) => !isDemoProfile(u) && u.id !== newUser.id && getLinkedParentId(u) === newUser.id
+        )
+        return {
+          ...prev,
+          isDemoMode: false,
+          authUserId: newUser.id,
+          users: [newUser, ...linkedChildren],
+          currentUserId: newUser.id,
+          activeDatesByUser: {
+            ...prev.activeDatesByUser,
+            [newUser.id]: [todayKey],
+          },
+          wellnessByUser: {
+            ...prev.wellnessByUser,
+            [newUser.id]: buildDefaultUserWellness(newUser.id),
+          },
+        }
+      })
       addToast(`Welcome to StreakMates, ${newUser.name}!`, 'success')
       return { ok: true, user: newUser }
     } finally {
+      authActionInProgressRef.current = false
       setIsLoading(false)
     }
   }
@@ -499,15 +674,29 @@ export function AppProvider({ children }) {
     }
 
     setIsLoading(true)
+    authActionInProgressRef.current = true
     try {
       if (isSupabaseConfigured && supabase) {
-        const { error } = await supabase.auth.signInWithPassword({ email: trimmedEmail, password })
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email: trimmedEmail,
+          password,
+        })
         if (error) {
           return { ok: false, error: error.message }
         }
+        if (!data?.user) {
+          return { ok: false, error: 'Unable to verify your Supabase session. Please try again.' }
+        }
+        const ownProfile = await loadAndActivateSupabaseUser(data.user, {
+          showWelcomeToast: true,
+          preferredActiveId: data.user.id,
+        })
+        return { ok: true, user: ownProfile }
       }
 
-      const found = state.users.find((u) => u.email.toLowerCase() === trimmedEmail)
+      const found = state.users.find(
+        (u) => !isDemoProfile(u) && u.email.toLowerCase() === trimmedEmail
+      )
       if (!found) {
         return {
           ok: false,
@@ -515,26 +704,74 @@ export function AppProvider({ children }) {
         }
       }
 
-      setState((prev) => ({ ...prev, currentUserId: found.id }))
+      const ownerId = getLinkedParentId(found) || found.id
+      setState((prev) => ({
+        ...prev,
+        isDemoMode: false,
+        authUserId: ownerId,
+        users: prev.users.filter(
+          (u) => !isDemoProfile(u) && (u.id === ownerId || getLinkedParentId(u) === ownerId)
+        ),
+        currentUserId: found.id,
+      }))
       addToast(`Welcome back, ${found.name}!`, 'success')
       return { ok: true, user: found }
     } finally {
+      authActionInProgressRef.current = false
       setIsLoading(false)
     }
   }
 
-  const switchDemoUser = (userId) => {
-    const target = state.users.find((u) => u.id === userId)
-    if (!target) return
-    setState((prev) => ({ ...prev, currentUserId: target.id }))
-    addToast(`Signed in as ${target.name} (${target.category})`, 'info')
-  }
-
-  const logOut = async () => {
+  const enterDemoMode = async (userId = 'user-priya') => {
     if (isSupabaseConfigured && supabase) {
       await supabase.auth.signOut().catch(() => {})
     }
-    setState((prev) => ({ ...prev, currentUserId: null }))
+    const target = INITIAL_USERS.find((u) => u.id === userId) || INITIAL_USERS[0]
+    setState((prev) => {
+      const demo = buildDemoState(target.id)
+      const existingRoomIds = new Set(demo.rooms.map((r) => r.id))
+      const extraRooms = prev.rooms.filter((r) => !existingRoomIds.has(r.id))
+      return {
+        ...prev,
+        ...demo,
+        language: prev.language || 'en',
+        rooms: [...demo.rooms, ...extraRooms],
+      }
+    })
+    addToast(`Signed in as ${target.name} (${target.category})`, 'info')
+  }
+
+  const switchProfile = (userId) => {
+    const target = switchableUsers.find((u) => u.id === userId)
+    if (!target) return
+    setState((prev) => ({ ...prev, currentUserId: target.id }))
+    addToast(`Switched to ${target.name} (${target.category})`, 'info')
+  }
+
+  const switchDemoUser = (userId) => {
+    if (isDemoProfile({ id: userId })) {
+      enterDemoMode(userId)
+      return
+    }
+    switchProfile(userId)
+  }
+
+  const logOut = async () => {
+    authActionInProgressRef.current = false
+    if (isSupabaseConfigured && supabase) {
+      try {
+        await supabase.auth.signOut()
+      } catch {
+        // Ignore signOut network errors
+      }
+    }
+    setState((prev) => ({
+      ...prev,
+      isDemoMode: false,
+      authUserId: null,
+      currentUserId: null,
+      users: prev.users.filter((u) => !isDemoProfile(u)),
+    }))
     addToast('You have signed out. See you soon!', 'info')
   }
 
@@ -543,18 +780,26 @@ export function AppProvider({ children }) {
     if (updates.name !== undefined && updates.name.trim().length < 2) {
       return { ok: false, error: 'Name must be at least 2 characters.' }
     }
+    const updatedUser = {
+      ...currentUser,
+      ...updates,
+      name: updates.name !== undefined ? updates.name.trim() : currentUser.name,
+    }
     setState((prev) => ({
       ...prev,
-      users: prev.users.map((u) =>
-        u.id === currentUser.id
-          ? {
-              ...u,
-              ...updates,
-              name: updates.name !== undefined ? updates.name.trim() : u.name,
-            }
-          : u
-      ),
+      users: prev.users.map((u) => (u.id === currentUser.id ? updatedUser : u)),
     }))
+    if (
+      isSupabaseConfigured &&
+      supabase &&
+      !state.isDemoMode &&
+      !isDemoProfile(updatedUser) &&
+      (updatedUser.id === state.authUserId || getLinkedParentId(updatedUser) === state.authUserId)
+    ) {
+      Promise.resolve(
+        supabase.from('profiles').upsert(toSupabaseProfilePayload(updatedUser), { onConflict: 'id' })
+      ).catch(() => {})
+    }
     addToast('Profile updated cleanly!', 'success')
     return { ok: true }
   }
@@ -1523,7 +1768,7 @@ export function AppProvider({ children }) {
   }
 
   const resetDemoData = () => {
-    const fresh = buildInitialState()
+    const fresh = buildDemoState('user-priya')
     setState(fresh)
     addToast('Demo data has been reset to defaults.', 'info')
   }
@@ -1535,6 +1780,7 @@ export function AppProvider({ children }) {
         language,
         setLanguage,
         currentUser,
+        switchableUsers,
         currentWellness,
         getWellnessForUser,
         userRooms,
@@ -1545,6 +1791,8 @@ export function AppProvider({ children }) {
         dismissToast,
         signUp,
         logIn,
+        enterDemoMode,
+        switchProfile,
         switchDemoUser,
         logOut,
         updateProfile,

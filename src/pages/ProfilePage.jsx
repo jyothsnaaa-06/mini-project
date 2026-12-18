@@ -317,16 +317,18 @@ export function ProfilePage() {
           </label>
         </div>
 
-        <div className="pt-3 border-t-2 border-emerald-100 flex items-center justify-between">
-          <span className="text-xs font-semibold text-purple-900/60">Need a clean slate for demo testing?</span>
-          <button
-            type="button"
-            onClick={resetDemoData}
-            className="cozy-btn inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-purple-900 bg-[#FAF7F2] border border-purple-200 hover:bg-[#FFF5F8] cursor-pointer"
-          >
-            <RotateCcw className="w-3.5 h-3.5" /> Reset Demo Data
-          </button>
-        </div>
+        {state.isDemoMode && (
+          <div className="pt-3 border-t-2 border-emerald-100 flex items-center justify-between">
+            <span className="text-xs font-semibold text-purple-900/60">Need a clean slate for demo testing?</span>
+            <button
+              type="button"
+              onClick={resetDemoData}
+              className="cozy-btn inline-flex items-center gap-1.5 px-4 py-2 rounded-full text-xs font-bold text-purple-900 bg-[#FAF7F2] border border-purple-200 hover:bg-[#FFF5F8] cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" /> Reset Demo Data
+            </button>
+          </div>
+        )}
       </section>
     </form>
   )

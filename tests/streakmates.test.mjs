@@ -16,6 +16,13 @@ import {
   AI_SUGGESTION_POOL,
 } from '../src/data/rewardsAndStoreData.js'
 import { UI_STRINGS, t, getLocalizedLabel, localizeItem } from '../src/data/i18n.js'
+import { INITIAL_USERS } from '../src/data/demoData.js'
+import {
+  filterSwitchableProfiles,
+  isDemoProfile,
+  sanitizeLoadedState,
+  selectSupabaseAccountProfiles,
+} from '../src/lib/profileHelpers.js'
 
 test('Shared room challenges are identical for all members on the same date', () => {
   const room = {
@@ -111,4 +118,150 @@ test('Supabase schema enables Row Level Security on every public table', () => {
     assert.ok(rlsTables.includes(tbl), `Missing RLS enable statement for table public.${tbl}`)
   })
   assert.match(sql, /set search_path = public/)
+})
+
+test('Profile switching hides demo profiles for real users unless Try Live Demo is active', () => {
+  const realParent = {
+    id: 'supa-user-1',
+    name: 'Kavita Rao',
+    email: 'kavita@example.com',
+    category: 'Parent',
+    isDemo: false,
+  }
+  const linkedChild = {
+    id: 'supa-child-1',
+    name: 'Rohan Rao',
+    email: '',
+    category: 'Family Member',
+    parentUserId: 'supa-user-1',
+    isDemo: false,
+  }
+  const unrelatedAdult = {
+    id: 'supa-other-99',
+    name: 'Room Co-Member',
+    email: 'other@example.com',
+    category: 'Friend',
+    isDemo: false,
+  }
+
+  // Even if demo profiles and other users are present in state, real user sees ONLY own + linked child
+  const mixedUsers = [...INITIAL_USERS, realParent, linkedChild, unrelatedAdult]
+
+  const visibleToParent = filterSwitchableProfiles({
+    users: mixedUsers,
+    currentUserId: realParent.id,
+    authUserId: realParent.id,
+    isDemoMode: false,
+  })
+  assert.deepEqual(
+    visibleToParent.map((u) => u.id),
+    ['supa-user-1', 'supa-child-1']
+  )
+
+  // When switched to the linked child profile, parent + child remain available
+  const visibleWhileChildActive = filterSwitchableProfiles({
+    users: mixedUsers,
+    currentUserId: linkedChild.id,
+    authUserId: realParent.id,
+    isDemoMode: false,
+  })
+  assert.deepEqual(
+    visibleWhileChildActive.map((u) => u.id),
+    ['supa-user-1', 'supa-child-1']
+  )
+
+  // Explicit Try Live Demo mode exposes demo profiles
+  const demoVisible = filterSwitchableProfiles({
+    users: INITIAL_USERS,
+    currentUserId: 'user-priya',
+    authUserId: null,
+    isDemoMode: true,
+  })
+  assert.equal(demoVisible.length, INITIAL_USERS.length)
+  assert.ok(demoVisible.every((u) => isDemoProfile(u)))
+})
+
+test('Supabase account profile selection keeps only own profile and linked child profiles', () => {
+  const authUser = {
+    id: 'uuid-real-123',
+    email: 'ananya@example.com',
+    user_metadata: {
+      display_name: 'Ananya',
+      category: 'Parent',
+      avatar_id: 'av-lotus',
+      preferred_language: 'en',
+    },
+  }
+
+  const rowsFromRls = [
+    {
+      id: 'uuid-real-123',
+      display_name: 'Ananya',
+      category: 'Parent',
+      avatar_id: 'av-lotus',
+    },
+    {
+      id: 'uuid-child-456',
+      display_name: 'Diya',
+      category: 'Family Member',
+      parent_id: 'uuid-real-123',
+    },
+    {
+      id: 'uuid-roommate-789',
+      display_name: 'Vikram (Co-member)',
+      category: 'Friend',
+    },
+  ]
+
+  const { ownProfile, profiles } = selectSupabaseAccountProfiles({
+    rows: rowsFromRls,
+    authUser,
+    existingUsers: INITIAL_USERS,
+    todayKey: '2026-12-18',
+  })
+
+  assert.equal(ownProfile.id, 'uuid-real-123')
+  assert.deepEqual(
+    profiles.map((p) => p.id),
+    ['uuid-real-123', 'uuid-child-456']
+  )
+
+  // New signup before DB row exists still builds and activates the Supabase profile immediately
+  const freshSignup = selectSupabaseAccountProfiles({
+    rows: [],
+    authUser,
+    existingUsers: [],
+    todayKey: '2026-12-18',
+  })
+  assert.equal(freshSignup.ownProfile.id, 'uuid-real-123')
+  assert.equal(freshSignup.ownProfile.name, 'Ananya')
+  assert.equal(freshSignup.profiles.length, 1)
+  assert.equal(isDemoProfile(freshSignup.ownProfile), false)
+})
+
+test('sanitizeLoadedState strips stale demo profiles unless isDemoMode is explicitly true', () => {
+  const initialState = { isDemoMode: false, authUserId: null, users: [], currentUserId: null }
+
+  const staleNonDemo = sanitizeLoadedState(
+    {
+      users: INITIAL_USERS,
+      currentUserId: 'user-priya',
+    },
+    initialState
+  )
+  assert.equal(staleNonDemo.isDemoMode, false)
+  assert.deepEqual(staleNonDemo.users, [])
+  assert.equal(staleNonDemo.currentUserId, null)
+
+  const explicitDemo = sanitizeLoadedState(
+    {
+      isDemoMode: true,
+      users: INITIAL_USERS,
+      currentUserId: 'user-priya',
+    },
+    initialState
+  )
+  assert.equal(explicitDemo.isDemoMode, true)
+  assert.equal(explicitDemo.users.length, INITIAL_USERS.length)
+  assert.equal(explicitDemo.currentUserId, 'user-priya')
 })

@@ -13,7 +13,7 @@ import { AnalyticsPage } from './pages/AnalyticsPage'
 import { ProfilePage } from './pages/ProfilePage'
 
 function StreakMatesShell() {
-  const { currentUser, switchDemoUser, toasts, dismissToast } = useApp()
+  const { currentUser, enterDemoMode, toasts, dismissToast } = useApp()
   const [guestScreen, setGuestScreen] = useState('landing') // 'landing' | 'auth'
   const [authMode, setAuthMode] = useState('signup')
   const [activeTab, setActiveTab] = useState('dashboard')
@@ -35,7 +35,7 @@ function StreakMatesShell() {
             setAuthMode(mode || 'signup')
             setGuestScreen('auth')
           }}
-          onQuickDemo={() => switchDemoUser('user-priya')}
+          onQuickDemo={() => enterDemoMode('user-priya')}
         />
         <ToastContainer toasts={toasts} onDismiss={dismissToast} />
       </>

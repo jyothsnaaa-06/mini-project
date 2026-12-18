@@ -24,9 +24,10 @@ import { t } from '../data/i18n'
 export function Layout({ activeTab, onSelectTab, children }) {
   const {
     currentUser,
+    switchableUsers,
     state,
     language,
-    switchDemoUser,
+    switchProfile,
     logOut,
     markNotificationRead,
     markAllNotificationsRead,
@@ -97,10 +98,14 @@ export function Layout({ activeTab, onSelectTab, children }) {
           <div className="p-3.5 rounded-3xl bg-gradient-to-br from-[#F7F3FF] via-[#FFF5F8] to-[#EEFDF5] border-2 border-purple-100 space-y-1">
             <div className="flex items-center gap-1.5 text-xs font-extrabold text-violet-700">
               <Database className="w-3.5 h-3.5" />
-              {isSupabaseConfigured ? t('supabaseConnected', language) : t('localDemoMode', language)}
+              {isSupabaseConfigured && !state.isDemoMode
+                ? t('supabaseConnected', language)
+                : t('localDemoMode', language)}
             </div>
             <p className="text-[11px] text-purple-900/70 leading-relaxed font-medium">
-              {isSupabaseConfigured ? t('supabaseDesc', language) : t('localDemoDesc', language)}
+              {isSupabaseConfigured && !state.isDemoMode
+                ? t('supabaseDesc', language)
+                : t('localDemoDesc', language)}
             </p>
           </div>
         </div>
@@ -129,17 +134,17 @@ export function Layout({ activeTab, onSelectTab, children }) {
                 onClick={() => setSwitcherOpen((v) => !v)}
                 className="cozy-btn w-full flex items-center justify-center gap-2 px-3 py-2 rounded-full border-2 border-purple-200/80 bg-[#FFFDF9] text-xs font-bold text-purple-900 hover:bg-[#F7F3FF] cursor-pointer"
               >
-                <Repeat className="w-3.5 h-3.5 text-violet-500" /> {t('switchProfile', language)} ({state.users.length})
+                <Repeat className="w-3.5 h-3.5 text-violet-500" /> {t('switchProfile', language)} ({switchableUsers.length})
               </button>
 
               {switcherOpen && (
                 <div className="animate-pop-in absolute bottom-11 left-0 right-0 bg-[#FFFDF9] border-2 border-purple-200 rounded-3xl shadow-xl shadow-purple-200/50 p-2 space-y-1 z-40">
-                  {state.users.map((u) => (
+                  {switchableUsers.map((u) => (
                     <button
                       key={u.id}
                       type="button"
                       onClick={() => {
-                        switchDemoUser(u.id)
+                        switchProfile(u.id)
                         setSwitcherOpen(false)
                       }}
                       className={`w-full flex items-center gap-2.5 p-2 rounded-2xl text-left text-xs transition-colors cursor-pointer ${
@@ -190,7 +195,7 @@ export function Layout({ activeTab, onSelectTab, children }) {
               <span className="sticker-badge text-xs font-bold px-3.5 py-1 rounded-full bg-[#F7F3FF] text-violet-700 border border-purple-200">
                 ✨ {t('appTagline', language)}
               </span>
-              {!isSupabaseConfigured && (
+              {(state.isDemoMode || !isSupabaseConfigured) && (
                 <span className="sticker-badge text-xs font-bold px-3.5 py-1 rounded-full bg-[#FFFBEB] text-amber-800 border border-amber-200">
                   🌼 {t('demoMode', language)}
                 </span>
@@ -357,15 +362,15 @@ export function Layout({ activeTab, onSelectTab, children }) {
 
                 <div>
                   <p className="text-xs font-extrabold uppercase tracking-wider text-purple-400 mb-2">
-                    Switch Demo Member
+                    {state.isDemoMode ? 'Switch Demo Member' : t('switchProfile', language)}
                   </p>
                   <div className="space-y-1.5">
-                    {state.users.map((u) => (
+                    {switchableUsers.map((u) => (
                       <button
                         key={u.id}
                         type="button"
                         onClick={() => {
-                          switchDemoUser(u.id)
+                          switchProfile(u.id)
                           setMobileMenuOpen(false)
                         }}
                         className={`w-full flex items-center gap-2.5 p-2 rounded-2xl text-left text-xs ${

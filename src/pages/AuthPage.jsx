@@ -1,7 +1,7 @@
 import React, { useState } from 'react'
 import { ArrowLeft, Sparkles, Check, AlertCircle, Loader2 } from 'lucide-react'
 import { useApp } from '../context/AppContext'
-import { AVATAR_OPTIONS, INTEREST_OPTIONS, USER_CATEGORIES } from '../data/demoData'
+import { AVATAR_OPTIONS, INITIAL_USERS, INTEREST_OPTIONS, USER_CATEGORIES } from '../data/demoData'
 import { Logo } from '../components/Logo'
 import { AvatarBadge } from '../components/AvatarBadge'
 import { GreetingBuddyMascot } from '../components/CuteMascots'
@@ -9,7 +9,7 @@ import { LanguageSwitcher } from '../components/LanguageSwitcher'
 import { SUPPORTED_LANGUAGES, localizeItem, t } from '../data/i18n'
 
 export function AuthPage({ initialMode = 'signup', onBack }) {
-  const { state, language, setLanguage, signUp, logIn, switchDemoUser, isLoading } = useApp()
+  const { language, setLanguage, signUp, logIn, enterDemoMode, isLoading } = useApp()
   const [mode, setMode] = useState(initialMode)
   const [error, setError] = useState('')
 
@@ -361,11 +361,11 @@ export function AuthPage({ initialMode = 'signup', onBack }) {
               {t('quickDemoDesc', language)}
             </p>
             <div className="space-y-2.5">
-              {state.users.map((u) => (
+              {INITIAL_USERS.map((u) => (
                 <button
                   key={u.id}
                   type="button"
-                  onClick={() => switchDemoUser(u.id)}
+                  onClick={() => enterDemoMode(u.id)}
                   className="cozy-btn w-full flex items-center gap-3 p-3 rounded-3xl border-2 border-purple-100 bg-[#FAF7F2] hover:border-pink-300 hover:bg-[#FFF5F8] text-left cursor-pointer"
                 >
                   <AvatarBadge avatarId={u.avatarId} size="md" name={u.name} />
