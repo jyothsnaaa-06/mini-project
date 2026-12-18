@@ -40,6 +40,7 @@ export function RoomsPage() {
     state,
     language,
     currentUser,
+    allRoomUsers,
     userRooms,
     createRoom,
     joinRoomByCode,
@@ -85,6 +86,7 @@ export function RoomsPage() {
 
   const [copiedCode, setCopiedCode] = useState('')
   const [reportTarget, setReportTarget] = useState(null)
+  const [roomBusy, setRoomBusy] = useState(false)
 
   const activeRoom =
     userRooms.find((r) => r.id === selectedRoomId) || userRooms[0] || null
@@ -96,36 +98,48 @@ export function RoomsPage() {
     setter(list.includes(catId) ? list.filter((id) => id !== catId) : [...list, catId])
   }
 
-  const handleCreateSubmit = (e) => {
+  const handleCreateSubmit = async (e) => {
     e.preventDefault()
+    if (roomBusy) return
     setCreateError('')
-    const res = createRoom({
-      name: roomName,
-      type: roomType,
-      description: roomDesc,
-      autoSelectCategories: autoCategories,
-      selectedCategories: selectedCats,
-    })
-    if (!res.ok) {
-      setCreateError(res.error)
-      return
+    setRoomBusy(true)
+    try {
+      const res = await createRoom({
+        name: roomName,
+        type: roomType,
+        description: roomDesc,
+        autoSelectCategories: autoCategories,
+        selectedCategories: selectedCats,
+      })
+      if (!res.ok) {
+        setCreateError(res.error)
+        return
+      }
+      setSelectedRoomId(res.room.id)
+      setRoomName('')
+      setRoomDesc('')
+      setCreateOpen(false)
+    } finally {
+      setRoomBusy(false)
     }
-    setSelectedRoomId(res.room.id)
-    setRoomName('')
-    setRoomDesc('')
-    setCreateOpen(false)
   }
 
-  const handleJoinSubmit = (e) => {
+  const handleJoinSubmit = async (e) => {
     e.preventDefault()
+    if (roomBusy) return
     setJoinError('')
-    const res = joinRoomByCode(joinCode)
-    if (!res.ok) {
-      setJoinError(res.error)
-      return
+    setRoomBusy(true)
+    try {
+      const res = await joinRoomByCode(joinCode)
+      if (!res.ok) {
+        setJoinError(res.error)
+        return
+      }
+      setSelectedRoomId(res.room.id)
+      setJoinCode('')
+    } finally {
+      setRoomBusy(false)
     }
-    setSelectedRoomId(res.room.id)
-    setJoinCode('')
   }
 
   const copyCode = async (code) => {
@@ -244,7 +258,8 @@ export function RoomsPage() {
             </div>
             <button
               type="submit"
-              className="cozy-btn px-4 sm:px-5 py-2.5 rounded-full bg-[#EEFDF5] hover:bg-emerald-100 text-emerald-800 border-2 border-emerald-200 font-bold text-sm cursor-pointer shrink-0"
+              disabled={roomBusy}
+              className="cozy-btn px-4 sm:px-5 py-2.5 rounded-full bg-[#EEFDF5] hover:bg-emerald-100 text-emerald-800 border-2 border-emerald-200 font-bold text-sm cursor-pointer shrink-0 disabled:opacity-60"
             >
               {t('joinBtn', language)}
             </button>
@@ -549,7 +564,7 @@ export function RoomsPage() {
                             roomPaused={activeRoom.isPaused}
                             completion={myComp}
                             memberCompletions={memberComps}
-                            users={state.users}
+                            users={allRoomUsers}
                             onComplete={({ challengeId, responseText, points }) =>
                               completeRoomChallenge({
                                 roomId: activeRoom.id,
@@ -583,7 +598,7 @@ export function RoomsPage() {
                   language={language}
                   isRevealed={isMysteryRevealed}
                   participants={roomProgress.mysteryParticipants}
-                  users={state.users}
+                  users={allRoomUsers}
                   currentUserId={currentUser.id}
                   onReveal={() => revealRoomMystery(activeRoom.id)}
                   onParticipate={participateRoomMystery}
@@ -929,9 +944,10 @@ export function RoomsPage() {
 
             <button
               type="submit"
-              className="cozy-btn w-full py-3 rounded-full bg-gradient-to-r from-violet-500 via-purple-500 to-pink-400 text-white font-bold text-sm shadow-md shadow-pink-200/70 cursor-pointer"
+              disabled={roomBusy}
+              className="cozy-btn w-full py-3 rounded-full bg-gradient-to-r from-violet-500 via-purple-500 to-pink-400 text-white font-bold text-sm shadow-md shadow-pink-200/70 cursor-pointer disabled:opacity-60"
             >
-              Generate Unique Code &amp; Create Room
+              {roomBusy ? 'Creating Room...' : 'Generate Unique Code & Create Room'}
             </button>
           </form>
         </div>

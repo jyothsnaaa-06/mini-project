@@ -12,10 +12,18 @@ import {
   filterSwitchableProfiles,
   getLinkedParentId,
   isDemoProfile,
+  mapSupabaseProfileToUser,
   sanitizeLoadedState,
   selectSupabaseAccountProfiles,
   toSupabaseProfilePayload,
 } from '../lib/profileHelpers'
+import {
+  isMissingColumnError,
+  mapSupabaseRoomRow,
+  normalizeRoomCode,
+  toSupabaseRoomInsertPayload,
+  upsertRoomInList,
+} from '../lib/roomHelpers'
 import {
   getTodayKey,
   getRoomChallengesForDate,
@@ -190,6 +198,7 @@ function buildInitialState() {
     isDemoMode: false,
     authUserId: null,
     users: [],
+    roomMemberProfiles: [],
     currentUserId: null,
     rooms: INITIAL_ROOMS,
     habits: DEMO_DASHBOARD_PREVIEW.initialHabits,
@@ -403,6 +412,72 @@ export function AppProvider({ children }) {
     setToasts((prev) => prev.filter((t) => t.id !== id))
   }, [])
 
+  const syncRoomMembersFromSupabase = useCallback(async (roomIds) => {
+    if (!isSupabaseConfigured || !supabase || !Array.isArray(roomIds) || roomIds.length === 0) {
+      return { memberIdsByRoom: {}, memberProfiles: [] }
+    }
+
+    const { data: memberRows, error: memberErr } = await supabase
+      .from('room_members')
+      .select('room_id, user_id')
+      .in('room_id', roomIds)
+
+    if (memberErr || !Array.isArray(memberRows)) {
+      return { memberIdsByRoom: {}, memberProfiles: [] }
+    }
+
+    const memberIdsByRoom = {}
+    const allMemberIds = new Set()
+    memberRows.forEach((m) => {
+      if (!memberIdsByRoom[m.room_id]) memberIdsByRoom[m.room_id] = []
+      memberIdsByRoom[m.room_id].push(m.user_id)
+      allMemberIds.add(m.user_id)
+    })
+
+    let memberProfiles = []
+    if (allMemberIds.size > 0) {
+      const { data: profRows } = await supabase
+        .from('profiles')
+        .select('*')
+        .in('id', Array.from(allMemberIds))
+      if (Array.isArray(profRows)) {
+        memberProfiles = profRows
+          .filter((r) => r && !isDemoProfile(r))
+          .map((r) => mapSupabaseProfileToUser(r, null, null, getTodayKey()))
+      }
+    }
+
+    return { memberIdsByRoom, memberProfiles }
+  }, [])
+
+  const loadSupabaseRoomsForUser = useCallback(async () => {
+    if (!isSupabaseConfigured || !supabase) return
+    const { data: roomRows, error: roomsErr } = await supabase
+      .from('rooms')
+      .select('*')
+      .order('created_at', { ascending: false })
+
+    if (roomsErr || !Array.isArray(roomRows)) return
+
+    const roomIds = roomRows.map((r) => r.id).filter(Boolean)
+    const { memberIdsByRoom, memberProfiles } = await syncRoomMembersFromSupabase(roomIds)
+    const mappedRooms = roomRows
+      .map((r) => mapSupabaseRoomRow(r, memberIdsByRoom[r.id] || []))
+      .filter(Boolean)
+
+    setState((prev) => {
+      const supabaseIds = new Set(mappedRooms.map((r) => r.id))
+      const demoOrExtraRooms = prev.rooms.filter(
+        (r) => !supabaseIds.has(r.id) && r.id.startsWith('room-')
+      )
+      return {
+        ...prev,
+        rooms: [...mappedRooms, ...demoOrExtraRooms],
+        roomMemberProfiles: memberProfiles,
+      }
+    })
+  }, [syncRoomMembersFromSupabase])
+
   const loadAndActivateSupabaseUser = useCallback(
     async (authUser, { showWelcomeToast = false, preferredActiveId = null } = {}) => {
       if (!authUser?.id || !isSupabaseConfigured || !supabase) return null
@@ -467,9 +542,11 @@ export function AppProvider({ children }) {
         addToast(`Welcome back, ${ownProfile.name}!`, 'success')
       }
 
+      await loadSupabaseRoomsForUser()
+
       return ownProfile
     },
-    [addToast]
+    [addToast, loadSupabaseRoomsForUser]
   )
 
   useEffect(() => {
@@ -516,6 +593,16 @@ export function AppProvider({ children }) {
     authUserId: state.authUserId,
     isDemoMode: state.isDemoMode,
   })
+  const allRoomUsers = (() => {
+    const byId = new Map()
+    ;(state.roomMemberProfiles || []).forEach((u) => {
+      if (u?.id) byId.set(u.id, u)
+    })
+    state.users.forEach((u) => {
+      if (u?.id) byId.set(u.id, u)
+    })
+    return Array.from(byId.values())
+  })()
   const currentUser = switchableUsers.find((u) => u.id === state.currentUserId) || null
   const language = currentUser?.preferredLanguage || state.language || 'en'
   const currentWellness = resolveUserWellness(state, currentUser?.id)
@@ -804,7 +891,31 @@ export function AppProvider({ children }) {
     return { ok: true }
   }
 
-  const createRoom = ({ name, type, description, autoSelectCategories, selectedCategories }) => {
+  const ensureSupabaseProfileRow = async (authUser, fallbackUser) => {
+    const { data: existingProf } = await supabase
+      .from('profiles')
+      .select('id')
+      .eq('id', authUser.id)
+      .maybeSingle()
+
+    if (existingProf?.id) return { ok: true }
+
+    const profileSeed =
+      fallbackUser && fallbackUser.id === authUser.id
+        ? fallbackUser
+        : mapSupabaseProfileToUser(null, authUser, null, getTodayKey())
+
+    const { error: upsertErr } = await supabase
+      .from('profiles')
+      .upsert(toSupabaseProfilePayload(profileSeed), { onConflict: 'id' })
+
+    if (upsertErr) {
+      return { ok: false, error: upsertErr.message }
+    }
+    return { ok: true }
+  }
+
+  const createRoom = async ({ name, type, description, autoSelectCategories, selectedCategories }) => {
     if (!currentUser) return { ok: false, error: 'Please sign in to create a room.' }
     const trimmedName = (name || '').trim()
     if (trimmedName.length < 2) {
@@ -817,10 +928,109 @@ export function AppProvider({ children }) {
         : CHALLENGE_CATEGORIES.map((c) => c.id)
 
     const code = generateUniqueRoomCode(state.rooms)
+    const roomType = type || 'Family Room'
+    const cleanDescription =
+      (description || '').trim() ||
+      'A warm private StreakMates space for shared daily discovery and gentle habits.'
+
+    if (isSupabaseConfigured && supabase && !state.isDemoMode) {
+      const { data: sessionData, error: sessionErr } = await supabase.auth.getSession()
+      const sessionUser = sessionData?.session?.user
+      if (sessionErr || !sessionUser?.id) {
+        const msg = sessionErr?.message || 'Your Supabase session expired. Please sign in again.'
+        addToast(msg, 'error')
+        return { ok: false, error: msg }
+      }
+
+      const profileCheck = await ensureSupabaseProfileRow(sessionUser, currentUser)
+      if (!profileCheck.ok) {
+        addToast(profileCheck.error, 'error')
+        return { ok: false, error: profileCheck.error }
+      }
+
+      let codeColumn = 'room_code'
+      let { data: insertedRoom, error: roomInsertError } = await supabase
+        .from('rooms')
+        .insert(
+          toSupabaseRoomInsertPayload({
+            name: trimmedName,
+            type: roomType,
+            code,
+            creatorId: sessionUser.id,
+            description: cleanDescription,
+            autoSelectCategories,
+            selectedCategories: categories,
+            codeColumn,
+          })
+        )
+        .select('*')
+        .single()
+
+      if (roomInsertError && isMissingColumnError(roomInsertError, 'room_code')) {
+        codeColumn = 'invite_code'
+        ;({ data: insertedRoom, error: roomInsertError } = await supabase
+          .from('rooms')
+          .insert(
+            toSupabaseRoomInsertPayload({
+              name: trimmedName,
+              type: roomType,
+              code,
+              creatorId: sessionUser.id,
+              description: cleanDescription,
+              autoSelectCategories,
+              selectedCategories: categories,
+              codeColumn,
+            })
+          )
+          .select('*')
+          .single())
+      }
+
+      if (roomInsertError || !insertedRoom?.id) {
+        const msg = roomInsertError?.message || 'Failed to save room to Supabase.'
+        addToast(msg, 'error')
+        return { ok: false, error: msg }
+      }
+
+      const { data: insertedMember, error: memberInsertError } = await supabase
+        .from('room_members')
+        .insert({
+          room_id: insertedRoom.id,
+          user_id: sessionUser.id,
+          role: 'creator',
+        })
+        .select('*')
+        .single()
+
+      if (memberInsertError || !insertedMember?.id) {
+        // Roll back orphaned room row when creator membership insert fails
+        try {
+          await supabase.from('rooms').delete().eq('id', insertedRoom.id)
+        } catch {
+          // Ignore rollback error
+        }
+        const msg =
+          memberInsertError?.message || 'Failed to register room creator in room_members.'
+        addToast(msg, 'error')
+        return { ok: false, error: msg }
+      }
+
+      const mappedRoom = mapSupabaseRoomRow(insertedRoom, [sessionUser.id])
+      setState((prev) => ({
+        ...prev,
+        rooms: upsertRoomInList(prev.rooms, mappedRoom),
+      }))
+      addToast(
+        `Room "${mappedRoom.name}" created! Share code ${mappedRoom.code} to invite others.`,
+        'success'
+      )
+      return { ok: true, room: mappedRoom }
+    }
+
     const newRoom = {
       id: `room-${Date.now()}`,
       name: trimmedName,
-      type: type || 'Family Room',
+      type: roomType,
       code,
       creatorId: currentUser.id,
       createdAt: new Date().toISOString().slice(0, 10),
@@ -834,9 +1044,7 @@ export function AppProvider({ children }) {
       totalPoints: 0,
       completedCount: 0,
       achievements: ['Getting Started'],
-      description:
-        (description || '').trim() ||
-        'A warm private StreakMates space for shared daily discovery and gentle habits.',
+      description: cleanDescription,
     }
 
     setState((prev) => ({
@@ -847,11 +1055,128 @@ export function AppProvider({ children }) {
     return { ok: true, room: newRoom }
   }
 
-  const joinRoomByCode = (rawCode) => {
+  const joinRoomByCode = async (rawCode) => {
     if (!currentUser) return { ok: false, error: 'Please sign in first.' }
-    const normalized = (rawCode || '').trim().toUpperCase()
+    const normalized = normalizeRoomCode(rawCode)
     if (!normalized) {
       return { ok: false, error: 'Please enter a room code (e.g., FAM2026).' }
+    }
+
+    if (isSupabaseConfigured && supabase && !state.isDemoMode) {
+      const { data: sessionData, error: sessionErr } = await supabase.auth.getSession()
+      const sessionUser = sessionData?.session?.user
+      if (sessionErr || !sessionUser?.id) {
+        const msg = sessionErr?.message || 'Your Supabase session expired. Please sign in again.'
+        addToast(msg, 'error')
+        return { ok: false, error: msg }
+      }
+
+      const profileCheck = await ensureSupabaseProfileRow(sessionUser, currentUser)
+      if (!profileCheck.ok) {
+        addToast(profileCheck.error, 'error')
+        return { ok: false, error: profileCheck.error }
+      }
+
+      let { data: foundRoom, error: lookupError } = await supabase
+        .from('rooms')
+        .select('*')
+        .ilike('room_code', normalized)
+        .maybeSingle()
+
+      if (lookupError && isMissingColumnError(lookupError, 'room_code')) {
+        ;({ data: foundRoom, error: lookupError } = await supabase
+          .from('rooms')
+          .select('*')
+          .ilike('invite_code', normalized)
+          .maybeSingle())
+      }
+
+      if (lookupError) {
+        addToast(lookupError.message, 'error')
+        return { ok: false, error: lookupError.message }
+      }
+
+      if (foundRoom?.id) {
+        const { data: existingMember, error: existingErr } = await supabase
+          .from('room_members')
+          .select('id')
+          .eq('room_id', foundRoom.id)
+          .eq('user_id', sessionUser.id)
+          .maybeSingle()
+
+        if (existingErr) {
+          addToast(existingErr.message, 'error')
+          return { ok: false, error: existingErr.message }
+        }
+        if (existingMember) {
+          return { ok: false, error: `You are already a member of "${foundRoom.name}".` }
+        }
+
+        const { data: joinedMember, error: joinError } = await supabase
+          .from('room_members')
+          .insert({
+            room_id: foundRoom.id,
+            user_id: sessionUser.id,
+            role: 'member',
+          })
+          .select('*')
+          .single()
+
+        if (joinError || !joinedMember?.id) {
+          const msg =
+            joinError?.code === '23505'
+              ? `You are already a member of "${foundRoom.name}".`
+              : joinError?.message || 'Could not join room in Supabase.'
+          addToast(msg, 'error')
+          return { ok: false, error: msg }
+        }
+      } else {
+        // Fallback for strict RLS policies where non-members cannot SELECT rooms directly
+        const { data: rpcData, error: rpcError } = await supabase.rpc('join_room_by_code', {
+          target_code: normalized,
+        })
+
+        if (rpcError) {
+          const isMissingRpc =
+            rpcError.code === 'PGRST202' ||
+            rpcError.code === '42883' ||
+            rpcError.message?.toLowerCase().includes('join_room_by_code')
+          const msg = isMissingRpc
+            ? `No room found with code "${normalized}". Please check and try again.`
+            : rpcError.message
+          addToast(msg, 'error')
+          return { ok: false, error: msg }
+        }
+
+        foundRoom = Array.isArray(rpcData) ? rpcData[0] : rpcData
+        if (!foundRoom?.id) {
+          return {
+            ok: false,
+            error: `No room found with code "${normalized}". Please check and try again.`,
+          }
+        }
+      }
+
+      const { memberIdsByRoom, memberProfiles } = await syncRoomMembersFromSupabase([foundRoom.id])
+      const mappedRoom = mapSupabaseRoomRow(
+        foundRoom,
+        memberIdsByRoom[foundRoom.id] || [sessionUser.id]
+      )
+
+      setState((prev) => {
+        const mergedProfiles = new Map(
+          (prev.roomMemberProfiles || []).map((p) => [p.id, p])
+        )
+        memberProfiles.forEach((p) => mergedProfiles.set(p.id, p))
+        return {
+          ...prev,
+          rooms: upsertRoomInList(prev.rooms, mappedRoom),
+          roomMemberProfiles: Array.from(mergedProfiles.values()),
+        }
+      })
+
+      addToast(`Joined "${mappedRoom.name}"! You now share the same daily challenges.`, 'success')
+      return { ok: true, room: mappedRoom }
     }
 
     const room = state.rooms.find((r) => r.code.toUpperCase() === normalized)
@@ -878,6 +1203,18 @@ export function AppProvider({ children }) {
       ...prev,
       rooms: prev.rooms.map((r) => (r.id === roomId ? { ...r, ...updates } : r)),
     }))
+    if (isSupabaseConfigured && supabase && !state.isDemoMode && !String(roomId).startsWith('room-')) {
+      const dbUpdates = {}
+      if (updates.name !== undefined) dbUpdates.name = updates.name
+      if (updates.isPaused !== undefined) dbUpdates.is_paused = updates.isPaused
+      if (updates.roomStreakEnabled !== undefined) dbUpdates.room_streak_enabled = updates.roomStreakEnabled
+      if (updates.autoSelectCategories !== undefined) dbUpdates.auto_select_categories = updates.autoSelectCategories
+      if (updates.selectedCategories !== undefined) dbUpdates.selected_categories = updates.selectedCategories
+      if (updates.description !== undefined) dbUpdates.description = updates.description
+      if (Object.keys(dbUpdates).length > 0) {
+        Promise.resolve(supabase.from('rooms').update(dbUpdates).eq('id', roomId)).catch(() => {})
+      }
+    }
     addToast('Room settings saved.', 'success')
   }
 
@@ -896,6 +1233,11 @@ export function AppProvider({ children }) {
           : r
       ),
     }))
+    if (isSupabaseConfigured && supabase && !state.isDemoMode && !String(roomId).startsWith('room-')) {
+      Promise.resolve(
+        supabase.from('room_members').delete().eq('room_id', roomId).eq('user_id', memberId)
+      ).catch(() => {})
+    }
     addToast('Member removed from room.', 'info')
   }
 
@@ -909,6 +1251,11 @@ export function AppProvider({ children }) {
           : r
       ),
     }))
+    if (isSupabaseConfigured && supabase && !state.isDemoMode && !String(roomId).startsWith('room-')) {
+      Promise.resolve(
+        supabase.from('room_members').delete().eq('room_id', roomId).eq('user_id', currentUser.id)
+      ).catch(() => {})
+    }
     addToast('You left the room cleanly.', 'info')
   }
 
@@ -1356,7 +1703,7 @@ export function AppProvider({ children }) {
 
     const members = room.memberIds
       .map((memberId) => {
-        const user = state.users.find((u) => u.id === memberId)
+        const user = allRoomUsers.find((u) => u.id === memberId)
         if (!user) return null
         const memberComps = todayCompletions.filter((c) => c.userId === memberId)
         const mysteryDone = todayMystery.some((p) => p.userId === memberId)
@@ -1781,6 +2128,7 @@ export function AppProvider({ children }) {
         setLanguage,
         currentUser,
         switchableUsers,
+        allRoomUsers,
         currentWellness,
         getWellnessForUser,
         userRooms,
@@ -1797,6 +2145,7 @@ export function AppProvider({ children }) {
         logOut,
         updateProfile,
         createRoom,
+        joinRoom: joinRoomByCode,
         joinRoomByCode,
         updateRoomSettings,
         removeRoomMember,

@@ -58,6 +58,7 @@ export function WellnessPage() {
   const {
     state,
     language,
+    allRoomUsers,
     currentWellness,
     getWellnessForUser,
     userRooms,
@@ -152,7 +153,7 @@ export function WellnessPage() {
   const roomWalkingMembers = primaryRoom
     ? primaryRoom.memberIds
         .map((uid) => {
-          const user = state.users.find((u) => u.id === uid)
+          const user = allRoomUsers.find((u) => u.id === uid)
           if (!user) return null
           const w = getWellnessForUser(uid)
           return { user, steps: w.stepsToday, goal: w.stepsGoal }

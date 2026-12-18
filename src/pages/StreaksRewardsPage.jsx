@@ -30,6 +30,7 @@ export function StreaksRewardsPage({ onNavigate }) {
     state,
     language,
     currentUser,
+    allRoomUsers,
     userRooms,
     toggleStreakPause,
     getAvailableStorePoints,
@@ -75,7 +76,7 @@ export function StreaksRewardsPage({ onNavigate }) {
   // Leaderboard users (excluding those who chose hideLeaderboardRank, scoped to room when lbScope === 'room')
   const lbPool =
     lbScope === 'room' && primaryRoom
-      ? state.users.filter((u) => primaryRoom.memberIds.includes(u.id))
+      ? allRoomUsers.filter((u) => primaryRoom.memberIds.includes(u.id))
       : state.users
 
   const visibleUsers = lbPool

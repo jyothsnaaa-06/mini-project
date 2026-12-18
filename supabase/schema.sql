@@ -374,6 +374,60 @@ as $$
   );
 $$;
 
+create or replace function public.room_exists(target_room_id uuid)
+returns boolean
+language sql
+security definer
+stable
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.rooms where id = target_room_id
+  );
+$$;
+
+create or replace function public.join_room_by_code(target_code text)
+returns setof public.rooms
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_user_id uuid := auth.uid();
+  v_code text := upper(trim(coalesce(target_code, '')));
+  v_room public.rooms%rowtype;
+begin
+  if v_user_id is null then
+    raise exception 'Authentication required to join a room.';
+  end if;
+
+  if v_code = '' then
+    raise exception 'Please enter a room code.';
+  end if;
+
+  select * into v_room
+  from public.rooms
+  where upper(trim(room_code)) = v_code
+  limit 1;
+
+  if not found then
+    raise exception 'No room found with code "%".', v_code;
+  end if;
+
+  if exists (
+    select 1 from public.room_members
+    where room_id = v_room.id and user_id = v_user_id
+  ) then
+    raise exception 'You are already a member of "%".', v_room.name;
+  end if;
+
+  insert into public.room_members (room_id, user_id, role)
+  values (v_room.id, v_user_id, 'member');
+
+  return next v_room;
+end;
+$$;
+
 -- Personal ownership & privacy-aware profile policies
 create policy "Users view own or co-member non-private profiles" on public.profiles
   for select using (
@@ -418,7 +472,7 @@ create policy "Users create rooms" on public.rooms for insert with check (creato
 
 create policy "Members view room membership" on public.room_members for select using (public.is_room_member(room_id));
 create policy "Users join rooms" on public.room_members for insert with check (
-  auth.uid() = user_id and exists (select 1 from public.rooms where id = room_id)
+  auth.uid() = user_id and public.room_exists(room_id)
 );
 create policy "Creators remove or self leave" on public.room_members for delete using (
   auth.uid() = user_id or exists (select 1 from public.rooms where id = room_id and creator_id = auth.uid())

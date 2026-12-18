@@ -39,6 +39,7 @@ export function KnowledgeHubPage() {
     state,
     language,
     currentUser,
+    allRoomUsers,
     userRooms,
     toggleSaveFact,
     markNewsExplored,
@@ -657,7 +658,7 @@ export function KnowledgeHubPage() {
                         </div>
                         <div className="space-y-2">
                           {buddyRoom.memberIds.map((memberId) => {
-                            const member = state.users.find((u) => u.id === memberId)
+                            const member = allRoomUsers.find((u) => u.id === memberId)
                             if (!member) return null
                             const latest = buddyAttempts.find((a) => a.userId === memberId)
                             return (

@@ -23,6 +23,13 @@ import {
   sanitizeLoadedState,
   selectSupabaseAccountProfiles,
 } from '../src/lib/profileHelpers.js'
+import {
+  isMissingColumnError,
+  mapSupabaseRoomRow,
+  normalizeRoomCode,
+  toSupabaseRoomInsertPayload,
+  upsertRoomInList,
+} from '../src/lib/roomHelpers.js'
 
 test('Shared room challenges are identical for all members on the same date', () => {
   const room = {
@@ -264,4 +271,59 @@ test('sanitizeLoadedState strips stale demo profiles unless isDemoMode is explic
   assert.equal(explicitDemo.isDemoMode, true)
   assert.equal(explicitDemo.users.length, INITIAL_USERS.length)
   assert.equal(explicitDemo.currentUserId, 'user-priya')
+})
+
+test('Room helpers normalize codes, build schema-aligned Supabase payloads, and map rows', () => {
+  assert.equal(normalizeRoomCode('  sm4k9p '), 'SM4K9P')
+
+  const payload = toSupabaseRoomInsertPayload({
+    name: 'Sunday Chai Circle',
+    type: 'Family Room',
+    code: 'sm4k9p',
+    creatorId: 'uuid-creator-1',
+    description: 'Cozy family circle',
+    autoSelectCategories: true,
+    selectedCategories: ['brain_boost', 'fun_together'],
+  })
+  assert.equal(payload.room_code, 'SM4K9P')
+  assert.equal(payload.room_type, 'Family Room')
+  assert.equal(payload.creator_id, 'uuid-creator-1')
+  assert.deepEqual(payload.selected_categories, ['brain_boost', 'fun_together'])
+
+  const mapped = mapSupabaseRoomRow(
+    {
+      id: 'uuid-room-1',
+      name: 'Sunday Chai Circle',
+      room_type: 'Family Room',
+      room_code: 'SM4K9P',
+      creator_id: 'uuid-creator-1',
+      created_at: '2026-12-18T06:00:00Z',
+      is_paused: false,
+      room_streak_enabled: true,
+      auto_select_categories: true,
+      selected_categories: ['brain_boost'],
+      description: 'Cozy family circle',
+    },
+    ['uuid-member-2']
+  )
+  assert.equal(mapped.id, 'uuid-room-1')
+  assert.equal(mapped.code, 'SM4K9P')
+  assert.deepEqual(mapped.memberIds, ['uuid-creator-1', 'uuid-member-2'])
+
+  assert.equal(
+    isMissingColumnError({ code: '42703', message: 'column rooms.room_code does not exist' }, 'room_code'),
+    true
+  )
+  assert.equal(
+    isMissingColumnError({ code: '23505', message: 'duplicate key value' }, 'room_code'),
+    false
+  )
+
+  const updatedList = upsertRoomInList([mapped], { ...mapped, memberIds: ['uuid-creator-1', 'uuid-member-2', 'uuid-member-3'] })
+  assert.equal(updatedList.length, 1)
+  assert.equal(updatedList[0].memberIds.length, 3)
+
+  const schemaSql = fs.readFileSync(path.resolve(process.cwd(), 'supabase', 'schema.sql'), 'utf8')
+  assert.match(schemaSql, /create or replace function public\.join_room_by_code/)
+  assert.match(schemaSql, /create or replace function public\.room_exists/)
 })
