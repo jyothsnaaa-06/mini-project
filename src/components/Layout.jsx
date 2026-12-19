@@ -19,6 +19,7 @@ import { useApp } from '../context/AppContext'
 import { Logo } from './Logo'
 import { AvatarBadge } from './AvatarBadge'
 import { LanguageSwitcher } from './LanguageSwitcher'
+import { ThemeSelector } from './ThemeSelector'
 import { t } from '../data/i18n'
 
 export function Layout({ activeTab, onSelectTab, children }) {
@@ -55,7 +56,9 @@ export function Layout({ activeTab, onSelectTab, children }) {
     currentUser?.notificationPrefs?.frequency !== 'off'
   const visibleNotifications = notifEnabled
     ? state.notifications.filter(
-        (n) => currentUser?.notificationPrefs?.categories?.[n.category] !== false
+        (n) =>
+          (!n.targetUserId || n.targetUserId === currentUser?.id) &&
+          currentUser?.notificationPrefs?.categories?.[n.category] !== false
       )
     : []
   const unreadCount = visibleNotifications.filter((n) => !n.read).length
@@ -205,6 +208,7 @@ export function Layout({ activeTab, onSelectTab, children }) {
 
           {currentUser && (
             <div className="flex items-center gap-1.5 sm:gap-2.5 relative shrink-0">
+              <ThemeSelector variant="dropdown" />
               <LanguageSwitcher compact />
               <button
                 type="button"
@@ -386,11 +390,17 @@ export function Layout({ activeTab, onSelectTab, children }) {
                       </button>
                     ))}
                   </div>
-                  <div className="pt-2">
+                  <div className="pt-2 space-y-2">
                     <p className="text-xs font-extrabold uppercase tracking-wider text-purple-400 mb-2">
                       {t('chooseLanguage', language)}
                     </p>
                     <LanguageSwitcher />
+                    <div className="pt-2">
+                      <p className="text-xs font-extrabold uppercase tracking-wider text-purple-400 mb-2">
+                        App Theme
+                      </p>
+                      <ThemeSelector variant="dropdown" />
+                    </div>
                   </div>
                 </div>
               </div>

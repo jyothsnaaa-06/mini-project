@@ -12,6 +12,7 @@ create table if not exists public.profiles (
   preferred_language text default 'en' check (preferred_language in ('en', 'te')),
   bio text default '',
   interests text[] default '{}',
+  active_title text default '',
   notification_prefs jsonb default '{}'::jsonb,
   privacy_prefs jsonb default '{"profileVisibility":"rooms","hideLeaderboardRank":false,"allowRoomInvites":true}'::jsonb,
   created_at timestamptz default now()
@@ -38,6 +39,7 @@ create table if not exists public.room_members (
   room_id uuid not null references public.rooms(id) on delete cascade,
   user_id uuid not null references public.profiles(id) on delete cascade,
   role text default 'member' check (role in ('creator', 'member')),
+  active_title text default '',
   joined_at timestamptz default now(),
   unique (room_id, user_id)
 );
@@ -499,3 +501,131 @@ create policy "Members update own completions" on public.challenge_completions f
 create policy "Members view room mystery" on public.mystery_challenges for select using (public.is_room_member(room_id));
 create policy "Members view room points" on public.room_points for select using (public.is_room_member(room_id));
 create policy "Members view room streaks" on public.room_streaks for select using (public.is_room_member(room_id));
+
+-- 29. room_question_answers ("Who Picked What" real-time room polls, riddles & daily challenges)
+alter table public.profiles add column if not exists active_title text default '';
+alter table public.profiles add column if not exists preferred_theme text default 'lavender';
+alter table public.room_members add column if not exists active_title text default '';
+
+create table if not exists public.room_question_answers (
+  id uuid primary key default gen_random_uuid(),
+  room_id uuid not null references public.rooms(id) on delete cascade,
+  user_id uuid not null references public.profiles(id) on delete cascade,
+  question_id text not null,
+  date date not null default current_date,
+  selected_option text not null,
+  selected_index integer,
+  created_at timestamptz default now(),
+  unique (room_id, user_id, question_id, date)
+);
+
+alter table public.room_question_answers enable row level security;
+
+drop policy if exists "Members view room question answers" on public.room_question_answers;
+create policy "Members view room question answers" on public.room_question_answers
+  for select using (public.is_room_member(room_id));
+drop policy if exists "Members record own question answers" on public.room_question_answers;
+create policy "Members record own question answers" on public.room_question_answers
+  for insert with check (auth.uid() = user_id and public.is_room_member(room_id));
+drop policy if exists "Members update own question answers" on public.room_question_answers;
+create policy "Members update own question answers" on public.room_question_answers
+  for update using (auth.uid() = user_id and public.is_room_member(room_id))
+  with check (auth.uid() = user_id and public.is_room_member(room_id));
+
+-- 30. room_reactions (Full-emoji cheers, nudges, and reactions)
+create table if not exists public.room_reactions (
+  id uuid primary key default gen_random_uuid(),
+  room_id uuid not null references public.rooms(id) on delete cascade,
+  sender_id uuid not null references public.profiles(id) on delete cascade,
+  recipient_id uuid references public.profiles(id) on delete cascade,
+  target_type text not null default 'member_progress',
+  target_id text not null,
+  emoji text not null,
+  reaction_date date not null default current_date,
+  created_at timestamptz default now()
+);
+
+alter table public.room_reactions enable row level security;
+
+drop policy if exists "Members view room reactions" on public.room_reactions;
+create policy "Members view room reactions" on public.room_reactions
+  for select using (public.is_room_member(room_id));
+drop policy if exists "Members send room reactions" on public.room_reactions;
+create policy "Members send room reactions" on public.room_reactions
+  for insert with check (auth.uid() = sender_id and public.is_room_member(room_id));
+drop policy if exists "Members delete own room reactions" on public.room_reactions;
+create policy "Members delete own room reactions" on public.room_reactions
+  for delete using (auth.uid() = sender_id and public.is_room_member(room_id));
+
+drop policy if exists "Members update own room membership title" on public.room_members;
+create policy "Members update own room membership title" on public.room_members
+  for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+
+-- Trigger to deliver real-time notification bell entries when a teammate sends a cheer/nudge emoji
+create or replace function public.notify_on_room_reaction()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_sender_name text;
+  v_room_name text;
+begin
+  if new.recipient_id is null or new.recipient_id = new.sender_id then
+    return new;
+  end if;
+
+  select coalesce(display_name, 'A teammate') into v_sender_name
+  from public.profiles where id = new.sender_id limit 1;
+
+  select coalesce(name, 'your room') into v_room_name
+  from public.rooms where id = new.room_id limit 1;
+
+  insert into public.notifications (user_id, category, title, message)
+  values (
+    new.recipient_id,
+    'roomActivities',
+    v_sender_name || ' sent you ' || new.emoji || ' in ' || v_room_name,
+    v_sender_name || ' reacted with ' || new.emoji || ' in ' || v_room_name || '.'
+  );
+
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_notify_on_room_reaction on public.room_reactions;
+create trigger trg_notify_on_room_reaction
+  after insert on public.room_reactions
+  for each row execute function public.notify_on_room_reaction();
+
+-- Enable Supabase Realtime replication for live room tables
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime') then
+    begin
+      alter publication supabase_realtime add table public.room_question_answers;
+    exception when duplicate_object then null;
+    end;
+    begin
+      alter publication supabase_realtime add table public.room_reactions;
+    exception when duplicate_object then null;
+    end;
+    begin
+      alter publication supabase_realtime add table public.room_members;
+    exception when duplicate_object then null;
+    end;
+    begin
+      alter publication supabase_realtime add table public.profiles;
+    exception when duplicate_object then null;
+    end;
+    begin
+      alter publication supabase_realtime add table public.challenge_completions;
+    exception when duplicate_object then null;
+    end;
+    begin
+      alter publication supabase_realtime add table public.notifications;
+    exception when duplicate_object then null;
+    end;
+  end if;
+end $$;

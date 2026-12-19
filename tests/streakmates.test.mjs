@@ -48,12 +48,26 @@ import {
   selectSupabaseAccountProfiles,
 } from '../src/lib/profileHelpers.js'
 import {
+  buildFriendsLeaderboard,
+  buildWhoPickedWhatBreakdown,
+  extractFirstEmojiOrChar,
+  getActivityEarnedTitles,
+  getFamilyRoleMeta,
+  groupReactionsByEmoji,
   isMissingColumnError,
   mapSupabaseRoomRow,
   normalizeRoomCode,
+  normalizeRoomType,
+  resolveEarnedTitleFromActivity,
+  resolveMemberActiveTitle,
   toSupabaseRoomInsertPayload,
   upsertRoomInList,
 } from '../src/lib/roomHelpers.js'
+import {
+  APP_THEMES,
+  getThemeMeta,
+  normalizeThemeId,
+} from '../src/lib/themeHelpers.js'
 
 test('Shared room challenges are identical for all members on the same date', () => {
   const room = {
@@ -517,4 +531,122 @@ test('60+ local pools rotate deterministically by YYYY-MM-DD and CORS API mapper
   assert.equal(uf.isLive, true)
   const rid = mapRiddleApi({ riddle: 'What has keys?', answer: 'A piano' }, '2026-12-19')
   assert.equal(rid.answer, 'A piano')
+})
+
+test('Room types, Family roles, and Friends leaderboard helpers work cleanly', () => {
+  assert.equal(normalizeRoomType('Family Room'), 'family')
+  assert.equal(normalizeRoomType('Friends Room'), 'friends')
+  assert.equal(normalizeRoomType('Custom Room'), 'custom')
+
+  const parentRole = getFamilyRoleMeta({ id: 'u1', category: 'Parent' }, { creatorId: 'u1' })
+  assert.equal(parentRole.label, 'Parent')
+  const childRole = getFamilyRoleMeta({ id: 'u2', category: 'Family Member', isChildProfile: true }, { creatorId: 'u1' })
+  assert.equal(childRole.label, 'Child')
+
+  const lb = buildFriendsLeaderboard([
+    { id: 'a', name: 'Asha', todayRoomPts: 15, currentStreak: 2, points: 100 },
+    { id: 'b', name: 'Bala', todayRoomPts: 35, currentStreak: 5, points: 140 },
+    { id: 'c', name: 'Hidden', todayRoomPts: 99, privacyPrefs: { hideLeaderboardRank: true } },
+  ])
+  assert.deepEqual(lb.map((m) => m.id), ['b', 'a'])
+})
+
+test('Who Picked What hides specifics before answering and reveals breakdown + titles afterward', () => {
+  const options = ['Mercury', 'Venus', 'Mars']
+  const users = [
+    { id: 'u1', name: 'Jyothsna Priya', avatarId: 'av-lotus', activeTitle: 'Step Master' },
+    { id: 'u2', name: 'Arjun', avatarId: 'av-owl', activeTitle: 'Riddle Whiz' },
+  ]
+  const answersBefore = [
+    { userId: 'u2', selectedOption: 'Venus', selectedIndex: 1 },
+  ]
+
+  const before = buildWhoPickedWhatBreakdown({
+    options,
+    answers: answersBefore,
+    users,
+    currentUserId: 'u1',
+  })
+  assert.equal(before.hasUserAnswered, false)
+  assert.equal(before.totalAnswers, 1)
+
+  const after = buildWhoPickedWhatBreakdown({
+    options,
+    answers: [...answersBefore, { userId: 'u1', selectedOption: 'Venus', selectedIndex: 1 }],
+    users,
+    currentUserId: 'u1',
+    roomMemberTitles: { u1: 'Step Master', u2: 'Riddle Whiz' },
+  })
+  assert.equal(after.hasUserAnswered, true)
+  assert.equal(after.totalAnswers, 2)
+  assert.equal(after.buckets[1].count, 2)
+  assert.equal(after.buckets[1].pct, 100)
+  assert.deepEqual(
+    after.buckets[1].members.map((m) => m.activeTitle),
+    ['Riddle Whiz', 'Step Master']
+  )
+})
+
+test('Room-wide earned titles detect Step Master, Hydration Hero, Riddle Whiz, Streak Keeper', () => {
+  const earned = getActivityEarnedTitles({
+    user: { id: 'u1', currentStreak: 4, badges: ['Riddle Solver'] },
+    wellness: { stepsToday: 7200, stepsGoal: 7000, waterGlasses: 8, waterGoal: 8 },
+  })
+  assert.ok(earned.includes('Step Master'))
+  assert.ok(earned.includes('Hydration Hero'))
+  assert.ok(earned.includes('Riddle Whiz'))
+  assert.ok(earned.includes('Streak Keeper'))
+
+  const nextNew = resolveEarnedTitleFromActivity({
+    user: { id: 'u1', currentStreak: 4, badges: [] },
+    wellness: { stepsToday: 7500, stepsGoal: 7000, waterGlasses: 2, waterGoal: 8 },
+    equippedTitle: 'Curiosity Keeper',
+    knownEarnedTitles: ['Curiosity Keeper', 'Streak Keeper'],
+  })
+  assert.equal(nextNew, 'Step Master')
+
+  assert.equal(
+    resolveMemberActiveTitle({
+      member: { id: 'u1', activeTitle: 'Old' },
+      roomMemberTitles: { u1: 'Step Master' },
+    }),
+    'Step Master'
+  )
+})
+
+test('Full-emoji extraction and reaction grouping support any emoji', () => {
+  assert.equal(extractFirstEmojiOrChar('🥳🎉'), '🥳')
+  assert.equal(extractFirstEmojiOrChar('  🔥 '), '🔥')
+  const grouped = groupReactionsByEmoji(
+    [
+      { senderId: 'u1', senderName: 'Jyothsna', emoji: '🔥' },
+      { senderId: 'u2', senderName: 'Arjun', emoji: '🔥' },
+      { senderId: 'u2', senderName: 'Arjun', emoji: '🥳' },
+    ],
+    'u1'
+  )
+  assert.equal(grouped[0].emoji, '🔥')
+  assert.equal(grouped[0].count, 2)
+  assert.equal(grouped[0].userReacted, true)
+  assert.equal(grouped[1].emoji, '🥳')
+  assert.equal(grouped[1].count, 1)
+  assert.equal(grouped[1].userReacted, false)
+})
+
+test('Theme registry includes 4 distinct themes including Midnight Dark', () => {
+  assert.equal(APP_THEMES.length, 4)
+  assert.deepEqual(
+    APP_THEMES.map((th) => th.id),
+    ['lavender', 'midnight', 'ocean', 'sunset']
+  )
+  assert.equal(getThemeMeta('midnight').isDark, true)
+  assert.equal(normalizeThemeId('unknown-theme'), 'lavender')
+  assert.equal(normalizeThemeId('OCEAN'), 'ocean')
+
+  const schemaSql = fs.readFileSync(path.resolve(process.cwd(), 'supabase', 'schema.sql'), 'utf8')
+  assert.match(schemaSql, /room_question_answers/)
+  assert.match(schemaSql, /room_reactions/)
+  assert.match(schemaSql, /notify_on_room_reaction/)
+  assert.match(schemaSql, /active_title/)
+  assert.match(schemaSql, /preferred_theme/)
 })

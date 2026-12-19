@@ -2,6 +2,10 @@ import React, { useEffect, useState } from 'react'
 import { Clock, Gift, Sparkles, Check, Users, Lightbulb } from 'lucide-react'
 import { MysteryBoxMascot } from './CuteMascots'
 import { AvatarBadge } from './AvatarBadge'
+import { MemberTitleBadge } from './MemberTitleBadge'
+import { WhoPickedWhatBreakdown } from './WhoPickedWhatBreakdown'
+import { EmojiReactionBar } from './EmojiReactionBar'
+import { resolveMemberActiveTitle } from '../lib/roomHelpers'
 import { t } from '../data/i18n'
 
 function getTimeLeftUntilMidnight() {
@@ -21,10 +25,15 @@ export function MysteryChallengePanel({
   language = 'en',
   isRevealed,
   participants = [],
+  questionAnswers = [],
+  reactions = [],
+  roomMemberTitles = {},
+  equippedRewardsByUser = {},
   users = [],
   currentUserId,
   onReveal,
   onParticipate,
+  onSendReaction,
 }) {
   const [countdown, setCountdown] = useState(getTimeLeftUntilMidnight)
   const [visibleClues, setVisibleClues] = useState(1)
@@ -167,11 +176,12 @@ export function MysteryChallengePanel({
                     key={opt}
                     type="button"
                     disabled={Boolean(myParticipation) || room.isPaused}
-                    onClick={() =>
+                      onClick={() =>
                       onParticipate({
                         roomId: room.id,
                         mysteryId: mystery.mysteryId,
                         selectedIndex: idx,
+                        selectedOption: opt,
                         isCorrect: idx === mystery.correctIndex,
                         points: mystery.points,
                         teamBonus: mystery.teamBonus,
@@ -199,6 +209,39 @@ export function MysteryChallengePanel({
                 </p>
               </div>
             )}
+
+            {/* Who Picked What Breakdown */}
+            <WhoPickedWhatBreakdown
+              options={mystery.options || []}
+              answers={questionAnswers}
+              users={users}
+              currentUserId={currentUserId}
+              roomMemberTitles={roomMemberTitles}
+              equippedRewardsByUser={equippedRewardsByUser}
+              correctIndex={mystery.correctIndex}
+              forceUnlocked={Boolean(myParticipation)}
+            />
+
+            {onSendReaction && (
+              <div className="pt-1">
+                <EmojiReactionBar
+                  compact
+                  label="React:"
+                  reactions={reactions}
+                  currentUserId={currentUserId}
+                  onSendEmoji={(emoji) => {
+                    const otherUser = participants.find((p) => p.userId !== currentUserId)?.userId || null
+                    onSendReaction({
+                      roomId: room.id,
+                      targetType: 'mystery',
+                      targetId: mystery.mysteryId,
+                      recipientUserId: otherUser,
+                      emoji,
+                    })
+                  }}
+                />
+              </div>
+            )}
           </div>
 
           {/* Participation Tracker & Team Bonus Status */}
@@ -216,6 +259,11 @@ export function MysteryChallengePanel({
                   participants.map((p) => {
                     const member = users.find((u) => u.id === p.userId)
                     if (!member) return null
+                    const title = resolveMemberActiveTitle({
+                      member,
+                      roomMemberTitles,
+                      equippedRewardsByUser,
+                    })
                     return (
                       <div
                         key={p.userId}
@@ -223,6 +271,7 @@ export function MysteryChallengePanel({
                       >
                         <AvatarBadge avatarId={member.avatarId} size="sm" name={member.name} />
                         <span>{member.name.split(' ')[0]}</span>
+                        <MemberTitleBadge title={title} compact />
                       </div>
                     )
                   })

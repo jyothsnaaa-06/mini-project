@@ -1,8 +1,9 @@
 import React, { useState } from 'react'
-import { Check, SkipForward, Lightbulb, Sparkles, MessageCircleHeart, Flag } from 'lucide-react'
+import { Check, SkipForward, Lightbulb, Sparkles, Flag } from 'lucide-react'
 import { CHALLENGE_CATEGORIES } from '../data/demoData'
 import { localizeItem, t } from '../data/i18n'
-import { AvatarBadge } from './AvatarBadge'
+import { WhoPickedWhatBreakdown } from './WhoPickedWhatBreakdown'
+import { EmojiReactionBar } from './EmojiReactionBar'
 
 function PicturePuzzleShape({ shape }) {
   if (shape === 'circle-pink') {
@@ -46,14 +47,21 @@ function PicturePuzzleShape({ shape }) {
 
 export function ChallengeCard({
   challenge,
+  roomId = '',
+  currentUserId = null,
   language = 'en',
   roomPaused = false,
   completion,
   memberCompletions = [],
+  questionAnswers = [],
+  reactions = [],
+  roomMemberTitles = {},
+  equippedRewardsByUser = {},
   users = [],
   onComplete,
   onSkip,
   onReport,
+  onSendReaction,
 }) {
   const rawCategory =
     CHALLENGE_CATEGORIES.find((c) => c.id === challenge.categoryId) || CHALLENGE_CATEGORIES[0]
@@ -74,6 +82,8 @@ export function ChallengeCard({
     onComplete({
       challengeId: challenge.id,
       responseText: challenge.options[idx],
+      selectedOption: challenge.options[idx],
+      selectedIndex: idx,
       points: challenge.points,
     })
   }
@@ -83,10 +93,12 @@ export function ChallengeCard({
     if (isCompleted || roomPaused) return
     const normalized = guessText.trim().toLowerCase()
     const matched = (challenge.acceptedKeywords || []).some((kw) => normalized.includes(kw))
+    const finalAnswer = matched ? guessText.trim() : challenge.answerDisplay
     setRevealedAnswer(true)
     onComplete({
       challengeId: challenge.id,
-      responseText: matched ? guessText.trim() : challenge.answerDisplay,
+      responseText: finalAnswer,
+      selectedOption: finalAnswer,
       points: challenge.points,
     })
   }
@@ -94,9 +106,11 @@ export function ChallengeCard({
   const handleShareSubmit = (e) => {
     e.preventDefault()
     if (isCompleted || roomPaused) return
+    const note = shareText.trim() || 'Shared a warm thought!'
     onComplete({
       challengeId: challenge.id,
-      responseText: shareText.trim() || 'Shared a warm thought!',
+      responseText: note,
+      selectedOption: note,
       points: challenge.points,
     })
   }
@@ -281,6 +295,7 @@ export function ChallengeCard({
                 onComplete({
                   challengeId: challenge.id,
                   responseText: challenge.actionLabel || 'Completed!',
+                  selectedOption: challenge.actionLabel || 'Completed!',
                   points: challenge.points,
                 })
               }
@@ -320,27 +335,45 @@ export function ChallengeCard({
         </div>
       )}
 
-      {/* Shared Room Responses from Members */}
-      {completedUsers.some((c) => c.responseText) && (
-        <div className="pt-2 border-t-2 border-purple-100/60 space-y-2">
-          <p className="inline-flex items-center gap-1.5 text-[11px] font-extrabold text-purple-800/70 uppercase tracking-wider">
-            <MessageCircleHeart className="w-3.5 h-3.5 text-pink-500" />
-            {t('sharedByMembers', language)} ({completedUsers.length})
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {completedUsers.map((entry) => (
-              <div
-                key={entry.id}
-                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[#FFFDF9] border border-purple-200 text-xs"
-              >
-                <AvatarBadge avatarId={entry.user.avatarId} size="sm" name={entry.user.name} />
-                <span className="font-bold text-purple-950">{entry.user.name.split(' ')[0]}:</span>
-                <span className="text-purple-900/75 font-medium truncate max-w-[180px]">
-                  {entry.responseText || 'Completed ✓'}
-                </span>
-              </div>
-            ))}
-          </div>
+      {/* Who Picked What Breakdown (hidden until current user answers, then revealed live) */}
+      {(Array.isArray(challenge.options) && challenge.options.length > 0) ||
+      questionAnswers.length > 0 ||
+      completedUsers.length > 0 ? (
+        <WhoPickedWhatBreakdown
+          options={challenge.options || []}
+          answers={questionAnswers}
+          users={users}
+          currentUserId={currentUserId}
+          roomMemberTitles={roomMemberTitles}
+          equippedRewardsByUser={equippedRewardsByUser}
+          correctIndex={challenge.correctIndex}
+          forceUnlocked={isCompleted}
+          textResponses={completedUsers}
+        />
+      ) : null}
+
+      {/* Interactive Emoji Cheers & Reactions on Challenge Progress */}
+      {onSendReaction && (
+        <div className="pt-2 border-t border-purple-100/70">
+          <EmojiReactionBar
+            compact
+            label="Cheer:"
+            reactions={reactions}
+            currentUserId={currentUserId}
+            onSendEmoji={(emoji) => {
+              const otherResponder =
+                completedUsers.find((c) => c.userId !== currentUserId)?.userId ||
+                questionAnswers.find((a) => a.userId !== currentUserId)?.userId ||
+                null
+              onSendReaction({
+                roomId,
+                targetType: 'challenge',
+                targetId: challenge.id,
+                recipientUserId: otherResponder,
+                emoji,
+              })
+            }}
+          />
         </div>
       )}
 

@@ -6,6 +6,7 @@ import { Logo } from '../components/Logo'
 import { AvatarBadge } from '../components/AvatarBadge'
 import { GreetingBuddyMascot } from '../components/CuteMascots'
 import { LanguageSwitcher } from '../components/LanguageSwitcher'
+import { ThemeSelector } from '../components/ThemeSelector'
 import { SUPPORTED_LANGUAGES, localizeItem, t } from '../data/i18n'
 
 export function AuthPage({ initialMode = 'signup', onBack }) {
@@ -66,7 +67,8 @@ export function AuthPage({ initialMode = 'signup', onBack }) {
           >
             <ArrowLeft className="w-4 h-4" /> {t('backToHome', language)}
           </button>
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3">
+            <ThemeSelector variant="dropdown" />
             <LanguageSwitcher />
             <Logo />
           </div>

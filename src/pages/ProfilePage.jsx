@@ -1,9 +1,10 @@
 import React, { useState } from 'react'
-import { Save, Bell, Shield, RotateCcw, Check, Languages } from 'lucide-react'
+import { Save, Bell, Shield, RotateCcw, Check, Languages, Palette } from 'lucide-react'
 import { useApp } from '../context/AppContext'
 import { AVATAR_OPTIONS, INTEREST_OPTIONS, USER_CATEGORIES } from '../data/demoData'
 import { SUPPORTED_LANGUAGES, localizeItem, t } from '../data/i18n'
 import { AvatarBadge } from '../components/AvatarBadge'
+import { ThemeSelector } from '../components/ThemeSelector'
 
 export function ProfilePage() {
   const { state, currentUser, language, setLanguage, updateProfile, resetDemoData } = useApp()
@@ -108,6 +109,18 @@ export function ProfilePage() {
             )
           })}
         </div>
+      </section>
+
+      {/* App & Room Theme */}
+      <section className="cozy-card p-6 border-2 border-purple-200/80 space-y-3">
+        <div className="flex items-center gap-2">
+          <Palette className="w-5 h-5 text-violet-600" />
+          <h2 className="text-lg font-extrabold text-purple-950">Visual Theme &amp; Dark Mode</h2>
+        </div>
+        <p className="text-xs font-medium text-purple-900/75">
+          Pick your favorite look across every page, card, modal, and dedicated room view. Saved automatically!
+        </p>
+        <ThemeSelector variant="cards" />
       </section>
 
       {/* Basic Profile */}

@@ -481,7 +481,7 @@ export function DashboardPage({ onNavigate }) {
                   <button
                     key={ch.id}
                     type="button"
-                    onClick={() => onNavigate('rooms')}
+                    onClick={() => onNavigate('rooms', primaryRoom?.id)}
                     className={`cozy-btn text-left p-4 rounded-3xl border-2 flex flex-col justify-between gap-2 cursor-pointer ${
                       done
                         ? 'bg-[#EEFDF5] border-emerald-200'
@@ -505,7 +505,7 @@ export function DashboardPage({ onNavigate }) {
             <span>{t('identicalSetNote', language)}</span>
             <button
               type="button"
-              onClick={() => onNavigate('rooms')}
+              onClick={() => onNavigate('rooms', primaryRoom?.id)}
               className="cozy-btn font-extrabold text-violet-700 px-3 py-1 rounded-full bg-[#F7F3FF] hover:bg-purple-100 inline-flex items-center gap-1 cursor-pointer shrink-0"
             >
               {t('openRoomChallenges', language)} <ArrowRight className="w-3.5 h-3.5" />
@@ -547,7 +547,7 @@ export function DashboardPage({ onNavigate }) {
                 return (
                   <div
                     key={room.id}
-                    onClick={() => onNavigate('rooms')}
+                    onClick={() => onNavigate('rooms', room.id)}
                     className="cozy-btn p-4 rounded-3xl border-2 border-purple-100 hover:border-pink-300 bg-gradient-to-r from-[#FFFDF9] to-[#FFF5F8] flex items-center justify-between gap-3 cursor-pointer"
                   >
                     <div className="min-w-0">

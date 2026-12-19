@@ -18,12 +18,22 @@ import {
   toSupabaseProfilePayload,
 } from '../lib/profileHelpers'
 import {
+  extractFirstEmojiOrChar,
+  getActivityEarnedTitles,
   isMissingColumnError,
   mapSupabaseRoomRow,
   normalizeRoomCode,
+  resolveEarnedTitleFromActivity,
   toSupabaseRoomInsertPayload,
   upsertRoomInList,
 } from '../lib/roomHelpers'
+import {
+  applyDocumentTheme,
+  getThemeMeta,
+  loadSavedTheme,
+  normalizeThemeId,
+  saveThemePreference,
+} from '../lib/themeHelpers'
 import {
   getTodayKey,
   getRoomChallengesForDate,
@@ -212,6 +222,7 @@ function buildInitialState() {
   return {
     currentDateKey: today,
     language: 'en',
+    theme: loadSavedTheme(),
     isDemoMode: false,
     authUserId: null,
     users: [],
@@ -288,6 +299,80 @@ function buildInitialState() {
         teamBonusAwarded: false,
       },
     ],
+    // Interactive Room Answers ("Who Picked What"), Full-Emoji Reactions & Room-Wide Titles
+    roomQuestionAnswers: (() => {
+      const seeded = []
+      const mcqChallenge = happyDaily.find((c) => Array.isArray(c.options) && c.options.length > 0)
+      if (mcqChallenge) {
+        seeded.push(
+          {
+            id: 'seed-ans-1',
+            roomId: 'room-happy-family',
+            userId: 'user-arjun',
+            questionId: mcqChallenge.id,
+            date: today,
+            selectedOption: mcqChallenge.options[0],
+            selectedIndex: 0,
+          },
+          {
+            id: 'seed-ans-2',
+            roomId: 'room-happy-family',
+            userId: 'user-meera',
+            questionId: mcqChallenge.id,
+            date: today,
+            selectedOption: mcqChallenge.options[Math.min(1, mcqChallenge.options.length - 1)],
+            selectedIndex: Math.min(1, mcqChallenge.options.length - 1),
+          }
+        )
+      }
+      if (Array.isArray(happyMystery?.options) && happyMystery.options.length > 0) {
+        seeded.push({
+          id: 'seed-ans-mys-1',
+          roomId: 'room-happy-family',
+          userId: 'user-arjun',
+          questionId: happyMystery.mysteryId,
+          date: today,
+          selectedOption: happyMystery.options[happyMystery.correctIndex] || happyMystery.options[0],
+          selectedIndex: happyMystery.correctIndex,
+        })
+      }
+      return seeded
+    })(),
+    roomReactions: [
+      {
+        id: 'seed-react-1',
+        roomId: 'room-happy-family',
+        senderId: 'user-meera',
+        senderName: 'Meera Nair',
+        recipientId: 'user-arjun',
+        targetType: 'member_progress',
+        targetId: 'user-arjun',
+        emoji: '🔥',
+        date: today,
+      },
+      {
+        id: 'seed-react-2',
+        roomId: 'room-happy-family',
+        senderId: 'user-arjun',
+        senderName: 'Arjun Sharma',
+        recipientId: 'user-meera',
+        targetType: 'member_progress',
+        targetId: 'user-meera',
+        emoji: '👏',
+        date: today,
+      },
+    ],
+    roomMemberTitles: {
+      'user-priya': 'Curiosity Keeper',
+      'user-arjun': 'Riddle Whiz',
+      'user-meera': 'Streak Keeper',
+    },
+    earnedTitlesByUser: {
+      'user-priya': ['Curiosity Keeper'],
+      'user-arjun': ['Riddle Whiz'],
+      'user-meera': ['Streak Keeper'],
+    },
+    roomTitleAnnouncements: [],
     // Phase 3: Knowledge Hub
     completedNewsIds: [],
     exploredNewsById: {},
@@ -418,6 +503,10 @@ export function AppProvider({ children }) {
   useEffect(() => {
     stateRef.current = state
   }, [state])
+
+  useEffect(() => {
+    applyDocumentTheme(state.theme || loadSavedTheme())
+  }, [state.theme])
 
   useEffect(() => {
     try {
@@ -580,23 +669,32 @@ export function AppProvider({ children }) {
 
   const syncRoomMembersFromSupabase = useCallback(async (roomIds) => {
     if (!isSupabaseConfigured || !supabase || !Array.isArray(roomIds) || roomIds.length === 0) {
-      return { memberIdsByRoom: {}, memberProfiles: [] }
+      return { memberIdsByRoom: {}, memberProfiles: [], memberTitles: {} }
     }
 
-    const { data: memberRows, error: memberErr } = await supabase
+    let { data: memberRows, error: memberErr } = await supabase
       .from('room_members')
-      .select('room_id, user_id')
+      .select('room_id, user_id, role, active_title')
       .in('room_id', roomIds)
 
+    if (memberErr && isMissingColumnError(memberErr, 'active_title')) {
+      ;({ data: memberRows, error: memberErr } = await supabase
+        .from('room_members')
+        .select('room_id, user_id, role')
+        .in('room_id', roomIds))
+    }
+
     if (memberErr || !Array.isArray(memberRows)) {
-      return { memberIdsByRoom: {}, memberProfiles: [] }
+      return { memberIdsByRoom: {}, memberProfiles: [], memberTitles: {} }
     }
 
     const memberIdsByRoom = {}
+    const memberTitles = {}
     const allMemberIds = new Set()
     memberRows.forEach((m) => {
       if (!memberIdsByRoom[m.room_id]) memberIdsByRoom[m.room_id] = []
       memberIdsByRoom[m.room_id].push(m.user_id)
+      if (m.active_title) memberTitles[m.user_id] = m.active_title
       allMemberIds.add(m.user_id)
     })
 
@@ -609,11 +707,17 @@ export function AppProvider({ children }) {
       if (Array.isArray(profRows)) {
         memberProfiles = profRows
           .filter((r) => r && !isDemoProfile(r))
-          .map((r) => mapSupabaseProfileToUser(r, null, null, getTodayKey()))
+          .map((r) => {
+            const mapped = mapSupabaseProfileToUser(r, null, null, getTodayKey())
+            if (mapped.activeTitle && !memberTitles[mapped.id]) {
+              memberTitles[mapped.id] = mapped.activeTitle
+            }
+            return mapped
+          })
       }
     }
 
-    return { memberIdsByRoom, memberProfiles }
+    return { memberIdsByRoom, memberProfiles, memberTitles }
   }, [])
 
   const loadSupabaseRoomsForUser = useCallback(async () => {
@@ -626,20 +730,66 @@ export function AppProvider({ children }) {
     if (roomsErr || !Array.isArray(roomRows)) return
 
     const roomIds = roomRows.map((r) => r.id).filter(Boolean)
-    const { memberIdsByRoom, memberProfiles } = await syncRoomMembersFromSupabase(roomIds)
+    const { memberIdsByRoom, memberProfiles, memberTitles } = await syncRoomMembersFromSupabase(roomIds)
     const mappedRooms = roomRows
       .map((r) => mapSupabaseRoomRow(r, memberIdsByRoom[r.id] || []))
       .filter(Boolean)
+
+    const today = getLocalDateKey()
+    let loadedAnswers = []
+    let loadedReactions = []
+    if (roomIds.length > 0) {
+      const [ansRes, reactRes] = await Promise.all([
+        supabase.from('room_question_answers').select('*').in('room_id', roomIds).eq('date', today),
+        supabase.from('room_reactions').select('*').in('room_id', roomIds).eq('reaction_date', today),
+      ])
+      if (Array.isArray(ansRes?.data)) {
+        loadedAnswers = ansRes.data.map((a) => ({
+          id: a.id,
+          roomId: a.room_id,
+          userId: a.user_id,
+          questionId: a.question_id,
+          date: a.date,
+          selectedOption: a.selected_option,
+          selectedIndex: a.selected_index,
+        }))
+      }
+      if (Array.isArray(reactRes?.data)) {
+        loadedReactions = reactRes.data.map((r) => {
+          const sender = memberProfiles.find((p) => p.id === r.sender_id)
+          return {
+            id: r.id,
+            roomId: r.room_id,
+            senderId: r.sender_id,
+            senderName: sender?.name || 'Teammate',
+            recipientId: r.recipient_id,
+            targetType: r.target_type,
+            targetId: r.target_id,
+            emoji: r.emoji,
+            date: r.reaction_date,
+          }
+        })
+      }
+    }
 
     setState((prev) => {
       const supabaseIds = new Set(mappedRooms.map((r) => r.id))
       const demoOrExtraRooms = prev.rooms.filter(
         (r) => !supabaseIds.has(r.id) && r.id.startsWith('room-')
       )
+      const localOnlyAnswers = (prev.roomQuestionAnswers || []).filter(
+        (a) => !supabaseIds.has(a.roomId)
+      )
+      const localOnlyReactions = (prev.roomReactions || []).filter(
+        (r) => !supabaseIds.has(r.roomId)
+      )
       return {
         ...prev,
         rooms: [...mappedRooms, ...demoOrExtraRooms],
         roomMemberProfiles: memberProfiles,
+        roomMemberTitles: { ...(prev.roomMemberTitles || {}), ...memberTitles },
+        roomQuestionAnswers: [...loadedAnswers, ...localOnlyAnswers],
+        roomReactions: [...loadedReactions, ...localOnlyReactions],
       }
     })
   }, [syncRoomMembersFromSupabase])
@@ -694,8 +844,18 @@ export function AppProvider({ children }) {
           if (!nextWellness[p.id]) nextWellness[p.id] = buildDefaultUserWellness(p.id, todayKey)
         })
 
+        const savedTheme = loadSavedTheme()
+        const resolvedTheme =
+          savedTheme && savedTheme !== 'lavender'
+            ? savedTheme
+            : ownProfile?.preferredTheme
+              ? normalizeThemeId(ownProfile.preferredTheme)
+              : rolled.theme || 'lavender'
+        saveThemePreference(resolvedTheme)
+
         return {
           ...rolled,
+          theme: resolvedTheme,
           isDemoMode: false,
           authUserId: authUser.id,
           users: profiles,
@@ -726,12 +886,19 @@ export function AppProvider({ children }) {
             .eq('user_id', authUser.id)
             .order('record_date', { ascending: false })
             .limit(7),
+          supabase
+            .from('notifications')
+            .select('*')
+            .eq('user_id', authUser.id)
+            .order('created_at', { ascending: false })
+            .limit(15),
         ])
-          .then(([stepRes, waterRes, sleepRes]) => {
+          .then(([stepRes, waterRes, sleepRes, notifRes]) => {
             const stepRows = Array.isArray(stepRes?.data) ? stepRes.data : []
             const waterRows = Array.isArray(waterRes?.data) ? waterRes.data : []
             const sleepRows = Array.isArray(sleepRes?.data) ? sleepRes.data : []
-            if (!stepRows.length && !waterRows.length && !sleepRows.length) return
+            const notifRows = Array.isArray(notifRes?.data) ? notifRes.data : []
+            if (!stepRows.length && !waterRows.length && !sleepRows.length && !notifRows.length) return
             setState((prev) => {
               const baseW = resolveUserWellness(prev, authUser.id)
               const mergedW = mergeSupabaseWellnessRecords({
@@ -741,8 +908,22 @@ export function AppProvider({ children }) {
                 sleepRows,
                 todayKey,
               })
+              const dbNotifs = notifRows.map((n) => ({
+                id: `db-${n.id}`,
+                category: n.category || 'roomActivities',
+                title: n.title,
+                message: n.message,
+                timeLabel: n.created_at ? String(n.created_at).slice(0, 10) : 'Today',
+                read: Boolean(n.is_read),
+              }))
+              const existingTitles = new Set(dbNotifs.map((n) => n.title))
+              const mergedNotifs = [
+                ...dbNotifs,
+                ...prev.notifications.filter((n) => !existingTitles.has(n.title)),
+              ].slice(0, 25)
               return {
                 ...prev,
+                notifications: notifRows.length ? mergedNotifs : prev.notifications,
                 wellnessByUser: {
                   ...prev.wellnessByUser,
                   [authUser.id]: mergedW,
@@ -820,11 +1001,51 @@ export function AppProvider({ children }) {
   })()
   const currentUser = switchableUsers.find((u) => u.id === state.currentUserId) || null
   const language = currentUser?.preferredLanguage || state.language || 'en'
+  const theme = normalizeThemeId(state.theme || currentUser?.preferredTheme || loadSavedTheme())
   const currentWellness = resolveUserWellness(state, currentUser?.id)
   const getWellnessForUser = (userId) => resolveUserWellness(state, userId)
   const userRooms = currentUser
     ? state.rooms.filter((r) => r.memberIds.includes(currentUser.id))
     : []
+
+  const setAppTheme = useCallback(
+    (nextTheme) => {
+      const normalized = saveThemePreference(nextTheme)
+      applyDocumentTheme(normalized)
+      let updatedProfileToSync = null
+      setState((prev) => {
+        const nextUsers = prev.currentUserId
+          ? prev.users.map((u) => {
+              if (u.id !== prev.currentUserId) return u
+              updatedProfileToSync = { ...u, preferredTheme: normalized }
+              return updatedProfileToSync
+            })
+          : prev.users
+        return {
+          ...prev,
+          theme: normalized,
+          users: nextUsers,
+        }
+      })
+      if (
+        updatedProfileToSync &&
+        isSupabaseConfigured &&
+        supabase &&
+        !stateRef.current.isDemoMode &&
+        !isDemoProfile(updatedProfileToSync) &&
+        isValidUuid(updatedProfileToSync.id)
+      ) {
+        Promise.resolve(
+          supabase
+            .from('profiles')
+            .upsert(toSupabaseProfilePayload(updatedProfileToSync), { onConflict: 'id' })
+        ).catch(() => {})
+      }
+      const meta = getThemeMeta(normalized)
+      addToast(`${meta.emoji} Theme switched to ${meta.name}!`, 'info')
+    },
+    [addToast]
+  )
 
   const setLanguage = (nextLang) => {
     const normalized = nextLang === 'te' ? 'te' : 'en'
@@ -1610,13 +1831,34 @@ export function AppProvider({ children }) {
   }
 
   // Phase 2: Shared Room Challenge Actions
-  const completeRoomChallenge = ({ roomId, challengeId, responseText = '', points = 15, isWeekly = false }) => {
+  const completeRoomChallenge = ({
+    roomId,
+    challengeId,
+    responseText = '',
+    points = 15,
+    isWeekly = false,
+    selectedOption = null,
+    selectedIndex = null,
+  }) => {
     if (!currentUser) return
     const room = state.rooms.find((r) => r.id === roomId)
     if (!room) return
     if (room.isPaused) {
       addToast('This room is currently paused. Resume it in Room Settings whenever ready.', 'info')
       return
+    }
+
+    const answerValue =
+      selectedOption !== null && selectedOption !== undefined
+        ? selectedOption
+        : responseText.trim() || null
+    if (answerValue !== null) {
+      submitRoomQuestionAnswer({
+        roomId,
+        questionId: challengeId,
+        selectedOption: answerValue,
+        selectedIndex,
+      })
     }
 
     const periodKey = isWeekly ? `week-${getTodayKey().slice(0, 7)}` : getTodayKey()
@@ -1798,13 +2040,22 @@ export function AppProvider({ children }) {
     }))
   }
 
-  const participateRoomMystery = ({ roomId, mysteryId, selectedIndex, isCorrect, points = 20, teamBonus = 15 }) => {
+  const participateRoomMystery = ({ roomId, mysteryId, selectedIndex, selectedOption = '', isCorrect, points = 20, teamBonus = 15 }) => {
     if (!currentUser) return
     const room = state.rooms.find((r) => r.id === roomId)
     if (!room) return
     if (room.isPaused) {
       addToast('This room is currently paused. Resume it to participate.', 'info')
       return
+    }
+
+    if (selectedOption) {
+      submitRoomQuestionAnswer({
+        roomId,
+        questionId: mysteryId,
+        selectedOption,
+        selectedIndex,
+      })
     }
 
     const today = getTodayKey()
@@ -2472,6 +2723,556 @@ export function AppProvider({ children }) {
     addToast(`Unlocked "${reward.name}"! Tap Equip anytime.`, 'success')
   }
 
+  const syncActiveTitleForUser = useCallback(
+    (userId, nextTitle, explicitUserName = '') => {
+      if (!userId || !nextTitle) return
+      const current = stateRef.current
+      const prevTitle =
+        current.roomMemberTitles?.[userId] ||
+        current.users.find((u) => u.id === userId)?.activeTitle ||
+        ''
+      if (prevTitle === nextTitle) return
+
+      const resolvedName =
+        explicitUserName ||
+        current.users.find((u) => u.id === userId)?.name ||
+        current.roomMemberProfiles?.find((u) => u.id === userId)?.name ||
+        'A teammate'
+
+      const affectedRoomIds = (current.rooms || [])
+        .filter((r) => Array.isArray(r.memberIds) && r.memberIds.includes(userId))
+        .map((r) => r.id)
+
+      setState((prev) => {
+        const newAnnouncements = affectedRoomIds.map((rid) => ({
+          id: `title-ann-${Date.now()}-${rid}-${Math.random().toString(36).slice(2, 5)}`,
+          roomId: rid,
+          userId,
+          userName: resolvedName,
+          title: nextTitle,
+          createdAt: Date.now(),
+        }))
+        return {
+          ...prev,
+          users: prev.users.map((u) => (u.id === userId ? { ...u, activeTitle: nextTitle } : u)),
+          roomMemberProfiles: (prev.roomMemberProfiles || []).map((u) =>
+            u.id === userId ? { ...u, activeTitle: nextTitle } : u
+          ),
+          roomMemberTitles: {
+            ...(prev.roomMemberTitles || {}),
+            [userId]: nextTitle,
+          },
+          roomTitleAnnouncements: [...newAnnouncements, ...(prev.roomTitleAnnouncements || [])].slice(0, 12),
+        }
+      })
+
+      if (isSupabaseConfigured && supabase && !current.isDemoMode && isValidUuid(userId)) {
+        Promise.resolve(
+          supabase.from('profiles').update({ active_title: nextTitle }).eq('id', userId)
+        ).catch(() => {})
+        Promise.resolve(
+          supabase.from('room_members').update({ active_title: nextTitle }).eq('user_id', userId)
+        ).catch(() => {})
+      }
+    },
+    []
+  )
+
+  const submitRoomQuestionAnswer = useCallback(
+    ({ roomId, questionId, selectedOption, selectedIndex = null }) => {
+      const uid = stateRef.current.currentUserId
+      if (!uid || !roomId || !questionId || selectedOption === undefined || selectedOption === null) {
+        return
+      }
+      const today = getLocalDateKey()
+      const cleanOption = String(selectedOption)
+
+      setState((prev) => {
+        const filtered = (prev.roomQuestionAnswers || []).filter(
+          (a) =>
+            !(
+              a.roomId === roomId &&
+              a.userId === uid &&
+              a.questionId === questionId &&
+              a.date === today
+            )
+        )
+        return {
+          ...prev,
+          roomQuestionAnswers: [
+            ...filtered,
+            {
+              id: `ans-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              roomId,
+              userId: uid,
+              questionId,
+              date: today,
+              selectedOption: cleanOption,
+              selectedIndex,
+            },
+          ],
+        }
+      })
+
+      if (
+        isSupabaseConfigured &&
+        supabase &&
+        !stateRef.current.isDemoMode &&
+        isValidUuid(uid) &&
+        isValidUuid(roomId)
+      ) {
+        Promise.resolve(
+          supabase
+            .from('room_question_answers')
+            .upsert(
+              {
+                room_id: roomId,
+                user_id: uid,
+                question_id: questionId,
+                date: today,
+                selected_option: cleanOption,
+                selected_index: typeof selectedIndex === 'number' ? selectedIndex : null,
+              },
+              { onConflict: 'room_id,user_id,question_id,date' }
+            )
+        ).catch(() => {})
+      }
+    },
+    []
+  )
+
+  const sendRoomReaction = useCallback(
+    ({ roomId, targetType = 'member_progress', targetId, recipientUserId = null, emoji }) => {
+      const cleanEmoji = extractFirstEmojiOrChar(emoji)
+      const sender =
+        stateRef.current.users.find((u) => u.id === stateRef.current.currentUserId) || null
+      if (!sender || !roomId || !targetId || !cleanEmoji) return
+
+      const today = getLocalDateKey()
+      const reactionId = `react-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      const room = stateRef.current.rooms.find((r) => r.id === roomId)
+
+      const existingOwn = (stateRef.current.roomReactions || []).find(
+        (r) =>
+          r.roomId === roomId &&
+          r.targetType === targetType &&
+          r.targetId === targetId &&
+          r.senderId === sender.id &&
+          r.emoji === cleanEmoji &&
+          r.date === today
+      )
+
+      if (existingOwn) {
+        setState((prev) => ({
+          ...prev,
+          roomReactions: (prev.roomReactions || []).filter((r) => r.id !== existingOwn.id),
+        }))
+
+        if (
+          isSupabaseConfigured &&
+          supabase &&
+          !stateRef.current.isDemoMode &&
+          isValidUuid(sender.id) &&
+          isValidUuid(roomId)
+        ) {
+          Promise.resolve(
+            supabase
+              .from('room_reactions')
+              .delete()
+              .eq('room_id', roomId)
+              .eq('sender_id', sender.id)
+              .eq('target_type', targetType)
+              .eq('target_id', String(targetId))
+              .eq('emoji', cleanEmoji)
+              .eq('reaction_date', today)
+          ).catch(() => {})
+        }
+        return
+      }
+
+      setState((prev) => {
+        const nextNotifications =
+          recipientUserId && recipientUserId !== sender.id && prev.isDemoMode
+            ? [
+                {
+                  id: `notif-react-${reactionId}`,
+                  targetUserId: recipientUserId,
+                  category: 'roomActivities',
+                  title: `${sender.name.split(' ')[0]} sent you ${cleanEmoji} in ${room?.name || 'your room'}`,
+                  message: `${sender.name} reacted with ${cleanEmoji} in ${room?.name || 'your room'}.`,
+                  timeLabel: 'Just now',
+                  read: false,
+                },
+                ...prev.notifications,
+              ].slice(0, 25)
+            : prev.notifications
+
+        return {
+          ...prev,
+          notifications: nextNotifications,
+          roomReactions: [
+            ...(prev.roomReactions || []),
+            {
+              id: reactionId,
+              roomId,
+              senderId: sender.id,
+              senderName: sender.name,
+              recipientId: recipientUserId,
+              targetType,
+              targetId,
+              emoji: cleanEmoji,
+              date: today,
+            },
+          ],
+        }
+      })
+
+      if (
+        isSupabaseConfigured &&
+        supabase &&
+        !stateRef.current.isDemoMode &&
+        isValidUuid(sender.id) &&
+        isValidUuid(roomId)
+      ) {
+        Promise.resolve(
+          supabase.from('room_reactions').insert({
+            room_id: roomId,
+            sender_id: sender.id,
+            recipient_id: isValidUuid(recipientUserId) ? recipientUserId : null,
+            target_type: targetType,
+            target_id: String(targetId),
+            emoji: cleanEmoji,
+            reaction_date: today,
+          })
+        ).catch(() => {})
+      }
+
+      if (recipientUserId && recipientUserId !== sender.id) {
+        const recUser =
+          stateRef.current.users.find((u) => u.id === recipientUserId) ||
+          stateRef.current.roomMemberProfiles?.find((u) => u.id === recipientUserId)
+        addToast(
+          `Sent ${cleanEmoji} to ${recUser?.name?.split(' ')[0] || 'teammate'} in ${room?.name || 'room'}!`,
+          'success'
+        )
+      }
+    },
+    [addToast]
+  )
+
+  const dismissRoomAnnouncement = useCallback((annId) => {
+    setState((prev) => ({
+      ...prev,
+      roomTitleAnnouncements: (prev.roomTitleAnnouncements || []).filter((a) => a.id !== annId),
+    }))
+  }, [])
+
+  // Auto-detect earned titles (Step Master, Hydration Hero, Riddle Whiz, Streak Keeper) & sync room-wide
+  useEffect(() => {
+    if (!currentUser?.id) return
+    const equippedTitle = state.equippedRewardsByUser?.[currentUser.id]?.title || ''
+    const knownEarned = state.earnedTitlesByUser?.[currentUser.id] || []
+    const activityTitles = getActivityEarnedTitles({
+      user: currentUser,
+      wellness: currentWellness,
+      roomCompletions: state.roomCompletions,
+      mysteryParticipations: state.mysteryParticipations,
+    })
+    const newlyUnlocked = activityTitles.filter((t) => !knownEarned.includes(t))
+    if (newlyUnlocked.length > 0) {
+      setState((prev) => ({
+        ...prev,
+        earnedTitlesByUser: {
+          ...(prev.earnedTitlesByUser || {}),
+          [currentUser.id]: Array.from(
+            new Set([...(prev.earnedTitlesByUser?.[currentUser.id] || []), ...newlyUnlocked])
+          ),
+        },
+      }))
+      syncActiveTitleForUser(currentUser.id, newlyUnlocked[0], currentUser.name)
+      return
+    }
+    const earned = resolveEarnedTitleFromActivity({
+      user: currentUser,
+      wellness: currentWellness,
+      roomCompletions: state.roomCompletions,
+      mysteryParticipations: state.mysteryParticipations,
+      equippedTitle,
+      knownEarnedTitles: knownEarned,
+    })
+    if (earned && !(state.roomMemberTitles?.[currentUser.id] || currentUser.activeTitle)) {
+      syncActiveTitleForUser(currentUser.id, earned, currentUser.name)
+    }
+  }, [
+    currentUser,
+    currentWellness,
+    state.equippedRewardsByUser,
+    state.roomCompletions,
+    state.mysteryParticipations,
+    state.roomMemberTitles,
+    state.earnedTitlesByUser,
+    syncActiveTitleForUser,
+  ])
+
+  // Supabase Realtime subscriptions for Who Picked What, Emoji Reactions + Bell, and Room Titles
+  useEffect(() => {
+    if (
+      !isSupabaseConfigured ||
+      !supabase ||
+      state.isDemoMode ||
+      !state.authUserId ||
+      !isValidUuid(state.authUserId)
+    ) {
+      return undefined
+    }
+
+    const channel = supabase
+      .channel(`streakmates-live-${state.authUserId}`)
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'room_question_answers' },
+        (payload) => {
+          const row = payload.new
+          if (!row?.room_id) return
+          const isMyRoom = stateRef.current.rooms.some((r) => r.id === row.room_id)
+          if (!isMyRoom) return
+          setState((prev) => {
+            const filtered = (prev.roomQuestionAnswers || []).filter(
+              (a) =>
+                !(
+                  a.roomId === row.room_id &&
+                  a.userId === row.user_id &&
+                  a.questionId === row.question_id &&
+                  a.date === row.date
+                )
+            )
+            return {
+              ...prev,
+              roomQuestionAnswers: [
+                ...filtered,
+                {
+                  id: row.id,
+                  roomId: row.room_id,
+                  userId: row.user_id,
+                  questionId: row.question_id,
+                  date: row.date,
+                  selectedOption: row.selected_option,
+                  selectedIndex: row.selected_index,
+                },
+              ],
+            }
+          })
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'room_reactions' },
+        (payload) => {
+          const row = payload.new
+          if (!row?.room_id) return
+          const room = stateRef.current.rooms.find((r) => r.id === row.room_id)
+          if (!room) return
+
+          const senderProfile =
+            stateRef.current.users.find((u) => u.id === row.sender_id) ||
+            stateRef.current.roomMemberProfiles?.find((u) => u.id === row.sender_id)
+          const senderName = senderProfile?.name || 'A teammate'
+
+          setState((prev) => {
+            const already = (prev.roomReactions || []).some(
+              (r) =>
+                r.id === row.id ||
+                (r.roomId === row.room_id &&
+                  r.senderId === row.sender_id &&
+                  r.targetId === row.target_id &&
+                  r.emoji === row.emoji &&
+                  r.date === row.reaction_date)
+            )
+            const nextReactions = already
+              ? prev.roomReactions
+              : [
+                  ...(prev.roomReactions || []),
+                  {
+                    id: row.id,
+                    roomId: row.room_id,
+                    senderId: row.sender_id,
+                    senderName,
+                    recipientId: row.recipient_id,
+                    targetType: row.target_type,
+                    targetId: row.target_id,
+                    emoji: row.emoji,
+                    date: row.reaction_date,
+                  },
+                ]
+
+            const isForMe =
+              row.recipient_id === stateRef.current.currentUserId &&
+              row.sender_id !== stateRef.current.currentUserId
+            const notifId = `reaction-${row.id}`
+            const alreadyNotif = prev.notifications.some((n) => n.id === notifId)
+            const nextNotifs =
+              isForMe && !alreadyNotif
+                ? [
+                    {
+                      id: notifId,
+                      category: 'roomActivities',
+                      title: `${senderName.split(' ')[0]} sent you ${row.emoji} in ${room.name}`,
+                      message: `${senderName} reacted with ${row.emoji} in ${room.name}.`,
+                      timeLabel: 'Just now',
+                      read: false,
+                    },
+                    ...prev.notifications,
+                  ].slice(0, 25)
+                : prev.notifications
+
+            return {
+              ...prev,
+              roomReactions: nextReactions,
+              notifications: nextNotifs,
+            }
+          })
+
+          if (
+            row.recipient_id === stateRef.current.currentUserId &&
+            row.sender_id !== stateRef.current.currentUserId
+          ) {
+            addToast(`${senderName.split(' ')[0]} sent you ${row.emoji} in ${room.name}`, 'info')
+          }
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'DELETE', schema: 'public', table: 'room_reactions' },
+        (payload) => {
+          const oldId = payload.old?.id
+          if (!oldId) return
+          setState((prev) => ({
+            ...prev,
+            roomReactions: (prev.roomReactions || []).filter((r) => r.id !== oldId),
+          }))
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'room_members' },
+        (payload) => {
+          const row = payload.new
+          if (!row?.user_id || !row?.active_title) return
+          const prevTitle = stateRef.current.roomMemberTitles?.[row.user_id]
+          if (prevTitle === row.active_title) return
+          const member =
+            stateRef.current.users.find((u) => u.id === row.user_id) ||
+            stateRef.current.roomMemberProfiles?.find((u) => u.id === row.user_id)
+          const memberName = member?.name || 'A teammate'
+          setState((prev) => ({
+            ...prev,
+            roomMemberTitles: {
+              ...(prev.roomMemberTitles || {}),
+              [row.user_id]: row.active_title,
+            },
+            roomTitleAnnouncements: [
+              {
+                id: `rt-title-${Date.now()}-${row.user_id}`,
+                roomId: row.room_id,
+                userId: row.user_id,
+                userName: memberName,
+                title: row.active_title,
+                createdAt: Date.now(),
+              },
+              ...(prev.roomTitleAnnouncements || []),
+            ].slice(0, 12),
+          }))
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'UPDATE', schema: 'public', table: 'profiles' },
+        (payload) => {
+          const row = payload.new
+          if (!row?.id || !row?.active_title) return
+          const prevTitle = stateRef.current.roomMemberTitles?.[row.id]
+          if (prevTitle === row.active_title) return
+          const member =
+            stateRef.current.users.find((u) => u.id === row.id) ||
+            stateRef.current.roomMemberProfiles?.find((u) => u.id === row.id)
+          if (!member) return
+          const affectedRooms = (stateRef.current.rooms || []).filter((r) =>
+            (r.memberIds || []).includes(row.id)
+          )
+          setState((prev) => ({
+            ...prev,
+            roomMemberProfiles: (prev.roomMemberProfiles || []).map((p) =>
+              p.id === row.id ? { ...p, activeTitle: row.active_title } : p
+            ),
+            roomMemberTitles: {
+              ...(prev.roomMemberTitles || {}),
+              [row.id]: row.active_title,
+            },
+            roomTitleAnnouncements: [
+              ...affectedRooms.map((r) => ({
+                id: `prof-title-${Date.now()}-${r.id}-${row.id}`,
+                roomId: r.id,
+                userId: row.id,
+                userName: row.display_name || member.name,
+                title: row.active_title,
+                createdAt: Date.now(),
+              })),
+              ...(prev.roomTitleAnnouncements || []),
+            ].slice(0, 12),
+          }))
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'room_members' },
+        () => {
+          loadSupabaseRoomsForUser()
+        }
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'notifications',
+          filter: `user_id=eq.${state.authUserId}`,
+        },
+        (payload) => {
+          const row = payload.new
+          if (!row?.id) return
+          setState((prev) => {
+            const notifId = `db-${row.id}`
+            if (
+              prev.notifications.some(
+                (n) => n.id === notifId || (n.title === row.title && n.timeLabel === 'Just now')
+              )
+            ) {
+              return prev
+            }
+            return {
+              ...prev,
+              notifications: [
+                {
+                  id: notifId,
+                  category: row.category || 'roomActivities',
+                  title: row.title,
+                  message: row.message,
+                  timeLabel: 'Just now',
+                  read: Boolean(row.is_read),
+                },
+                ...prev.notifications,
+              ].slice(0, 25),
+            }
+          })
+        }
+      )
+      .subscribe()
+
+    return () => {
+      supabase.removeChannel(channel)
+    }
+  }, [state.isDemoMode, state.authUserId, addToast, loadSupabaseRoomsForUser])
+
   const equipReward = (reward) => {
     if (!currentUser) return
     if (reward.type === 'avatar') {
@@ -2482,20 +3283,26 @@ export function AppProvider({ children }) {
       addToast('Special badge is already showcased on your profile!', 'info')
       return
     }
+    let nextTitleValue = ''
     setState((prev) => {
       const currentEquipped = prev.equippedRewardsByUser?.[currentUser.id] || {}
       const isSame = currentEquipped[reward.type] === reward.value
+      const nextVal = isSame ? '' : reward.value
+      if (reward.type === 'title') nextTitleValue = nextVal
       return {
         ...prev,
         equippedRewardsByUser: {
           ...prev.equippedRewardsByUser,
           [currentUser.id]: {
             ...currentEquipped,
-            [reward.type]: isSame ? '' : reward.value,
+            [reward.type]: nextVal,
           },
         },
       }
     })
+    if (reward.type === 'title' && nextTitleValue) {
+      syncActiveTitleForUser(currentUser.id, nextTitleValue, currentUser.name)
+    }
     addToast(`Updated your equipped ${reward.type}!`, 'success')
   }
 
@@ -2555,7 +3362,10 @@ export function AppProvider({ children }) {
         todayKey: state.currentDateKey || getTodayKey(),
         language,
         setLanguage,
+        theme,
+        setAppTheme,
         currentUser,
+        syncActiveTitleForUser,
         switchableUsers,
         allRoomUsers,
         currentWellness,
@@ -2594,6 +3404,9 @@ export function AppProvider({ children }) {
         createCustomChallenge,
         revealRoomMystery,
         participateRoomMystery,
+        submitRoomQuestionAnswer,
+        sendRoomReaction,
+        dismissRoomAnnouncement,
         getRoomProgress,
         setSleepCheckIn,
         toggleStreakPause,

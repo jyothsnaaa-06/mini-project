@@ -82,6 +82,12 @@ export function mapSupabaseProfileToUser(row, authUser, existingUser = null, tod
     avatarId: row?.avatar_id || meta.avatar_id || existingUser?.avatarId || 'av-lotus',
     preferredLanguage:
       row?.preferred_language || meta.preferred_language || existingUser?.preferredLanguage || 'en',
+    preferredTheme:
+      row?.preferred_theme ||
+      row?.notification_prefs?.theme ||
+      meta.preferred_theme ||
+      existingUser?.preferredTheme ||
+      'lavender',
     bio:
       row?.bio ??
       meta.bio ??
@@ -108,6 +114,7 @@ export function mapSupabaseProfileToUser(row, authUser, existingUser = null, tod
         ? { ...DEFAULT_PRIVACY_PREFS, ...row.privacy_prefs }
         : existingUser?.privacyPrefs || DEFAULT_PRIVACY_PREFS,
     badges: existingUser?.badges || ['Getting Started'],
+    activeTitle: row?.active_title || existingUser?.activeTitle || '',
     parentUserId,
     isChildProfile: Boolean(parentUserId || row?.is_child || row?.is_child_profile || existingUser?.isChildProfile),
     isDemo: false,
@@ -115,6 +122,7 @@ export function mapSupabaseProfileToUser(row, authUser, existingUser = null, tod
 }
 
 export function toSupabaseProfilePayload(user) {
+  const baseNotifPrefs = user.notificationPrefs || DEFAULT_NOTIFICATION_PREFS
   return {
     id: user.id,
     display_name: user.name,
@@ -123,7 +131,11 @@ export function toSupabaseProfilePayload(user) {
     preferred_language: user.preferredLanguage === 'te' ? 'te' : 'en',
     bio: user.bio || '',
     interests: Array.isArray(user.interests) ? user.interests : [],
-    notification_prefs: user.notificationPrefs || DEFAULT_NOTIFICATION_PREFS,
+    active_title: user.activeTitle || '',
+    notification_prefs: {
+      ...baseNotifPrefs,
+      theme: user.preferredTheme || baseNotifPrefs.theme || 'lavender',
+    },
     privacy_prefs: user.privacyPrefs || DEFAULT_PRIVACY_PREFS,
   }
 }
