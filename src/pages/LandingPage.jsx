@@ -15,6 +15,7 @@ import { Logo } from '../components/Logo'
 import { GreetingBuddyMascot, MysteryBoxMascot } from '../components/CuteMascots'
 import { LanguageSwitcher } from '../components/LanguageSwitcher'
 import { ThemeSelector } from '../components/ThemeSelector'
+import { InstallAppButton } from '../components/InstallAppButton'
 import { useApp } from '../context/AppContext'
 import { t } from '../data/i18n'
 
@@ -61,6 +62,7 @@ export function LandingPage({ onGetStarted, onQuickDemo }) {
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3.5 flex items-center justify-between gap-4">
           <Logo />
           <div className="flex items-center gap-2.5">
+            <InstallAppButton variant="header" />
             <ThemeSelector variant="dropdown" />
             <LanguageSwitcher compact />
             <button

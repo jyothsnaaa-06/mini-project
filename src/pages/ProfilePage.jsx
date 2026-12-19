@@ -5,6 +5,7 @@ import { AVATAR_OPTIONS, INTEREST_OPTIONS, USER_CATEGORIES } from '../data/demoD
 import { SUPPORTED_LANGUAGES, localizeItem, t } from '../data/i18n'
 import { AvatarBadge } from '../components/AvatarBadge'
 import { ThemeSelector } from '../components/ThemeSelector'
+import { InstallAppButton } from '../components/InstallAppButton'
 
 export function ProfilePage() {
   const { state, currentUser, language, setLanguage, updateProfile, resetDemoData } = useApp()
@@ -122,6 +123,9 @@ export function ProfilePage() {
         </p>
         <ThemeSelector variant="cards" />
       </section>
+
+      {/* Install StreakMates PWA */}
+      <InstallAppButton variant="card" />
 
       {/* Basic Profile */}
       <section className="cozy-card p-6 border-2 border-purple-200/80 space-y-5">

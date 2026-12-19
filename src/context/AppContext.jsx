@@ -34,6 +34,7 @@ import {
   normalizeThemeId,
   saveThemePreference,
 } from '../lib/themeHelpers'
+import { isIosSafariBrowser, isRunningStandalone } from '../lib/pwaHelpers'
 import {
   getTodayKey,
   getRoomChallengesForDate,
@@ -490,6 +491,11 @@ export function AppProvider({ children }) {
   const [isLoading, setIsLoading] = useState(false)
   const [autoStepStatus, setAutoStepStatus] = useState('idle') // 'idle' | 'listening' | 'permission_denied' | 'unsupported' | 'no_sensor_data'
   const [sessionAutoSteps, setSessionAutoSteps] = useState(0)
+  const [installPromptEvent, setInstallPromptEvent] = useState(null)
+  const [isAppInstalled, setIsAppInstalled] = useState(() => isRunningStandalone())
+  const isIosInstallEligible =
+    typeof navigator !== 'undefined' &&
+    isIosSafariBrowser(navigator.userAgent, navigator.platform, navigator.maxTouchPoints)
   const stateRef = useRef(state)
   const authActionInProgressRef = useRef(false)
   const motionDetectorRef = useRef(null)
@@ -507,6 +513,25 @@ export function AppProvider({ children }) {
   useEffect(() => {
     applyDocumentTheme(state.theme || loadSavedTheme())
   }, [state.theme])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const handleBeforeInstall = (e) => {
+      e.preventDefault()
+      setInstallPromptEvent(e)
+    }
+    const handleAppInstalled = () => {
+      setInstallPromptEvent(null)
+      setIsAppInstalled(true)
+      addToast('StreakMates installed on your device!', 'success')
+    }
+    window.addEventListener('beforeinstallprompt', handleBeforeInstall)
+    window.addEventListener('appinstalled', handleAppInstalled)
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstall)
+      window.removeEventListener('appinstalled', handleAppInstalled)
+    }
+  }, [addToast])
 
   useEffect(() => {
     try {
@@ -3355,6 +3380,21 @@ export function AppProvider({ children }) {
     addToast('Demo data has been reset to defaults.', 'info')
   }
 
+  const triggerAppInstall = useCallback(async () => {
+    if (!installPromptEvent) return { ok: false, outcome: 'unavailable' }
+    try {
+      await installPromptEvent.prompt()
+      const choice = await installPromptEvent.userChoice
+      if (choice?.outcome === 'accepted') {
+        setInstallPromptEvent(null)
+        setIsAppInstalled(true)
+      }
+      return { ok: choice?.outcome === 'accepted', outcome: choice?.outcome || 'dismissed' }
+    } catch {
+      return { ok: false, outcome: 'error' }
+    }
+  }, [installPromptEvent])
+
   return (
     <AppContext.Provider
       value={{
@@ -3364,6 +3404,10 @@ export function AppProvider({ children }) {
         setLanguage,
         theme,
         setAppTheme,
+        installPromptEvent,
+        isAppInstalled,
+        isIosInstallEligible,
+        triggerAppInstall,
         currentUser,
         syncActiveTitleForUser,
         switchableUsers,

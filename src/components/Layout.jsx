@@ -20,6 +20,7 @@ import { Logo } from './Logo'
 import { AvatarBadge } from './AvatarBadge'
 import { LanguageSwitcher } from './LanguageSwitcher'
 import { ThemeSelector } from './ThemeSelector'
+import { InstallAppButton } from './InstallAppButton'
 import { t } from '../data/i18n'
 
 export function Layout({ activeTab, onSelectTab, children }) {
@@ -208,6 +209,7 @@ export function Layout({ activeTab, onSelectTab, children }) {
 
           {currentUser && (
             <div className="flex items-center gap-1.5 sm:gap-2.5 relative shrink-0">
+              <InstallAppButton variant="header" />
               <ThemeSelector variant="dropdown" />
               <LanguageSwitcher compact />
               <button

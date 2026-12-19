@@ -68,6 +68,11 @@ import {
   getThemeMeta,
   normalizeThemeId,
 } from '../src/lib/themeHelpers.js'
+import {
+  getInstallMode,
+  isIosDevice,
+  isIosSafariBrowser,
+} from '../src/lib/pwaHelpers.js'
 
 test('Shared room challenges are identical for all members on the same date', () => {
   const room = {
@@ -649,4 +654,20 @@ test('Theme registry includes 4 distinct themes including Midnight Dark', () => 
   assert.match(schemaSql, /notify_on_room_reaction/)
   assert.match(schemaSql, /active_title/)
   assert.match(schemaSql, /preferred_theme/)
+})
+
+test('PWA helpers detect iOS Safari, Android prompt mode, standalone mode, and icons exist', () => {
+  assert.equal(isIosDevice('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)', 'iPhone', 5), true)
+  assert.equal(isIosDevice('Mozilla/5.0 (Linux; Android 14; Pixel 8)', 'Linux armv8l', 5), false)
+  assert.equal(
+    isIosSafariBrowser('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1', 'iPhone', 5),
+    true
+  )
+  assert.equal(getInstallMode({ hasDeferredPrompt: true, isStandalone: false, isIos: false }), 'prompt')
+  assert.equal(getInstallMode({ hasDeferredPrompt: false, isStandalone: false, isIos: true }), 'ios-guide')
+  assert.equal(getInstallMode({ hasDeferredPrompt: false, isStandalone: true, isIos: false }), 'installed')
+
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'public', 'pwa-192x192.png')), true)
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'public', 'pwa-512x512.png')), true)
+  assert.equal(fs.existsSync(path.resolve(process.cwd(), 'public', 'apple-touch-icon.png')), true)
 })
