@@ -30,6 +30,21 @@ import {
   getRoomMysteryForDate,
 } from '../data/challengesData'
 import { STREAK_MILESTONES } from '../data/rewardsAndStoreData'
+import {
+  computeSleepDurationHours,
+  getLocalDateKey,
+  getMsUntilNextMidnight,
+  isValidUuid,
+  mergeSupabaseWellnessRecords,
+  rolloverStateToDate,
+  upsertHistoryEntry,
+} from '../lib/dailyResetHelpers'
+import {
+  createStepPeakDetector,
+  extractAccelerationMagnitude,
+  isMotionSensorSupported,
+  needsIOSMotionPermission,
+} from '../lib/stepPedometer'
 
 const STORAGE_KEY = 'streakmates_v1_state'
 
@@ -116,15 +131,16 @@ function applyUserActivityUpdates(prev, userId, dateKey, { pointsDelta = 0, extr
   }
 }
 
-function buildDefaultUserWellness(userId = 'default') {
+function buildDefaultUserWellness(userId = 'default', todayKey = getTodayKey()) {
   const presets = {
     'user-priya': { steps: 4200, goal: 7000, water: 4, sleepHours: 7.9 },
     'user-arjun': { steps: 5600, goal: 8000, water: 5, sleepHours: 8.1 },
     'user-meera': { steps: 6400, goal: 7500, water: 6, sleepHours: 7.6 },
   }
-  const p = presets[userId] || { steps: 2500, goal: 7000, water: 3, sleepHours: 7.5 }
+  const p = presets[userId] || { steps: 0, goal: 7000, water: 0, sleepHours: 7.5 }
 
   return {
+    lastDateKey: todayKey,
     habits: DEMO_DASHBOARD_PREVIEW.initialHabits.map((h) => ({ ...h })),
     habitPointDates: {},
     habitWeeklyHistory: [
@@ -194,6 +210,7 @@ function buildInitialState() {
   const happyMystery = getRoomMysteryForDate(happyRoom, today)
 
   return {
+    currentDateKey: today,
     language: 'en',
     isDemoMode: false,
     authUserId: null,
@@ -360,7 +377,8 @@ function loadState() {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return initial
     const parsed = JSON.parse(raw)
-    return sanitizeLoadedState(parsed, initial)
+    const sanitized = sanitizeLoadedState(parsed, initial)
+    return rolloverStateToDate(sanitized, getLocalDateKey()).nextState
   } catch {
     return initial
   }
@@ -385,8 +403,17 @@ export function AppProvider({ children }) {
   const [state, setState] = useState(loadState)
   const [toasts, setToasts] = useState([])
   const [isLoading, setIsLoading] = useState(false)
+  const [autoStepStatus, setAutoStepStatus] = useState('idle') // 'idle' | 'listening' | 'permission_denied' | 'unsupported' | 'no_sensor_data'
+  const [sessionAutoSteps, setSessionAutoSteps] = useState(0)
   const stateRef = useRef(state)
   const authActionInProgressRef = useRef(false)
+  const motionDetectorRef = useRef(null)
+  const motionHandlerRef = useRef(null)
+  const motionEventSeenRef = useRef(false)
+  const noSignalTimerRef = useRef(null)
+  const pendingStepSyncRef = useRef(0)
+  const lastStepSyncAtRef = useRef(0)
+  const autoStepSupported = isMotionSensorSupported()
 
   useEffect(() => {
     stateRef.current = state
@@ -411,6 +438,145 @@ export function AppProvider({ children }) {
   const dismissToast = useCallback((id) => {
     setToasts((prev) => prev.filter((t) => t.id !== id))
   }, [])
+
+  const syncStepRecordToSupabase = useCallback((userId, dateKey, steps, goal) => {
+    if (!isSupabaseConfigured || !supabase || stateRef.current.isDemoMode || !isValidUuid(userId)) {
+      return
+    }
+    Promise.resolve(
+      supabase.from('step_records').upsert(
+        {
+          user_id: userId,
+          record_date: dateKey,
+          steps: Math.max(0, Math.round(Number(steps) || 0)),
+          goal: Math.max(500, Math.round(Number(goal) || 7000)),
+        },
+        { onConflict: 'user_id,record_date' }
+      )
+    ).catch(() => {})
+  }, [])
+
+  const syncWaterRecordToSupabase = useCallback(
+    (userId, dateKey, glasses, goal, goalDisabled = false) => {
+      if (!isSupabaseConfigured || !supabase || stateRef.current.isDemoMode || !isValidUuid(userId)) {
+        return
+      }
+      Promise.resolve(
+        supabase.from('water_records').upsert(
+          {
+            user_id: userId,
+            record_date: dateKey,
+            glasses: Math.max(0, Math.round(Number(glasses) || 0)),
+            goal: Math.max(1, Math.round(Number(goal) || 8)),
+            goal_disabled: Boolean(goalDisabled),
+          },
+          { onConflict: 'user_id,record_date' }
+        )
+      ).catch(() => {})
+    },
+    []
+  )
+
+  const syncSleepRecordToSupabase = useCallback((userId, dateKey, wellness, estimatedHours = null) => {
+    if (!isSupabaseConfigured || !supabase || stateRef.current.isDemoMode || !isValidUuid(userId)) {
+      return
+    }
+    const sched = wellness?.sleepSchedule || {}
+    const hours =
+      estimatedHours ??
+      computeSleepDurationHours(sched.actualBedtime, sched.actualWakeup)
+    Promise.resolve(
+      supabase.from('sleep_records').upsert(
+        {
+          user_id: userId,
+          record_date: dateKey,
+          preferred_bedtime: sched.preferredBedtime || null,
+          preferred_wakeup: sched.preferredWakeup || null,
+          actual_bedtime: sched.actualBedtime || null,
+          actual_wakeup: sched.actualWakeup || null,
+          estimated_hours: Number(hours) || null,
+          followed_schedule: wellness?.sleepScheduleFollowed || null,
+        },
+        { onConflict: 'user_id,record_date' }
+      )
+    ).catch(() => {})
+  }, [])
+
+  const checkDateRollover = useCallback(
+    ({ notifyIfChanged = false } = {}) => {
+      const targetDateKey = getLocalDateKey()
+      const current = stateRef.current
+      const { changed, archivedByUser } = rolloverStateToDate(current, targetDateKey)
+      if (!changed) return false
+
+      setState((prev) => rolloverStateToDate(prev, targetDateKey).nextState)
+
+      Object.entries(archivedByUser).forEach(([uid, rec]) => {
+        if (!isValidUuid(uid)) return
+        syncStepRecordToSupabase(uid, rec.dateKey, rec.steps, rec.stepsGoal)
+        syncWaterRecordToSupabase(uid, rec.dateKey, rec.waterGlasses, rec.waterGoal, rec.waterGoalDisabled)
+        if (rec.sleepScheduleFollowed) {
+          syncSleepRecordToSupabase(
+            uid,
+            rec.dateKey,
+            {
+              sleepSchedule: rec.sleepSchedule,
+              sleepScheduleFollowed: rec.sleepScheduleFollowed,
+            },
+            rec.sleepHours
+          )
+        }
+      })
+
+      if (notifyIfChanged && current.currentDateKey && current.currentDateKey !== targetDateKey) {
+        addToast(
+          `New day (${targetDateKey})! Daily trackers and challenges refreshed automatically.`,
+          'info'
+        )
+      }
+      return true
+    },
+    [addToast, syncSleepRecordToSupabase, syncStepRecordToSupabase, syncWaterRecordToSupabase]
+  )
+
+  // Automatic Day-to-Day Reset: on mount, tab focus/visibility, and local midnight timer
+  useEffect(() => {
+    checkDateRollover({ notifyIfChanged: false })
+
+    const handleFocus = () => checkDateRollover({ notifyIfChanged: true })
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        checkDateRollover({ notifyIfChanged: true })
+      }
+    }
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', handleFocus)
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility)
+    }
+
+    let midnightTimer = null
+    const scheduleMidnightCheck = () => {
+      const waitMs = getMsUntilNextMidnight()
+      midnightTimer = setTimeout(() => {
+        checkDateRollover({ notifyIfChanged: true })
+        scheduleMidnightCheck()
+      }, waitMs)
+    }
+    scheduleMidnightCheck()
+
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', handleFocus)
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility)
+      }
+      if (midnightTimer) clearTimeout(midnightTimer)
+    }
+  }, [checkDateRollover])
 
   const syncRoomMembersFromSupabase = useCallback(async (roomIds) => {
     if (!isSupabaseConfigured || !supabase || !Array.isArray(roomIds) || roomIds.length === 0) {
@@ -513,22 +679,23 @@ export function AppProvider({ children }) {
       }
 
       setState((prev) => {
+        const rolled = rolloverStateToDate(prev, todayKey).nextState
         const activeId =
           preferredActiveId && profiles.some((p) => p.id === preferredActiveId)
             ? preferredActiveId
-            : prev.currentUserId && profiles.some((p) => p.id === prev.currentUserId)
-              ? prev.currentUserId
+            : rolled.currentUserId && profiles.some((p) => p.id === rolled.currentUserId)
+              ? rolled.currentUserId
               : ownProfile.id
 
-        const nextActiveDates = { ...prev.activeDatesByUser }
-        const nextWellness = { ...prev.wellnessByUser }
+        const nextActiveDates = { ...rolled.activeDatesByUser }
+        const nextWellness = { ...rolled.wellnessByUser }
         profiles.forEach((p) => {
           if (!nextActiveDates[p.id]) nextActiveDates[p.id] = [todayKey]
-          if (!nextWellness[p.id]) nextWellness[p.id] = buildDefaultUserWellness(p.id)
+          if (!nextWellness[p.id]) nextWellness[p.id] = buildDefaultUserWellness(p.id, todayKey)
         })
 
         return {
-          ...prev,
+          ...rolled,
           isDemoMode: false,
           authUserId: authUser.id,
           users: profiles,
@@ -537,6 +704,54 @@ export function AppProvider({ children }) {
           wellnessByUser: nextWellness,
         }
       })
+
+      // Hydrate recent 7-day step_records, water_records, and sleep_records from Supabase
+      if (isValidUuid(authUser.id)) {
+        Promise.all([
+          supabase
+            .from('step_records')
+            .select('*')
+            .eq('user_id', authUser.id)
+            .order('record_date', { ascending: false })
+            .limit(7),
+          supabase
+            .from('water_records')
+            .select('*')
+            .eq('user_id', authUser.id)
+            .order('record_date', { ascending: false })
+            .limit(7),
+          supabase
+            .from('sleep_records')
+            .select('*')
+            .eq('user_id', authUser.id)
+            .order('record_date', { ascending: false })
+            .limit(7),
+        ])
+          .then(([stepRes, waterRes, sleepRes]) => {
+            const stepRows = Array.isArray(stepRes?.data) ? stepRes.data : []
+            const waterRows = Array.isArray(waterRes?.data) ? waterRes.data : []
+            const sleepRows = Array.isArray(sleepRes?.data) ? sleepRes.data : []
+            if (!stepRows.length && !waterRows.length && !sleepRows.length) return
+            setState((prev) => {
+              const baseW = resolveUserWellness(prev, authUser.id)
+              const mergedW = mergeSupabaseWellnessRecords({
+                currentWellness: baseW,
+                stepRows,
+                waterRows,
+                sleepRows,
+                todayKey,
+              })
+              return {
+                ...prev,
+                wellnessByUser: {
+                  ...prev.wellnessByUser,
+                  [authUser.id]: mergedW,
+                },
+              }
+            })
+          })
+          .catch(() => {})
+      }
 
       if (showWelcomeToast && ownProfile) {
         addToast(`Welcome back, ${ownProfile.name}!`, 'success')
@@ -1286,11 +1501,10 @@ export function AppProvider({ children }) {
       (w) => {
         const nextHabits = w.habits.map((h) => (h.id === habitId ? { ...h, status: nextStatus } : h))
         const completedTotal = nextHabits.filter((h) => !h.paused && h.status === 'completed').length
-        const nextHist = w.habitWeeklyHistory.map((item, idx) =>
-          idx === w.habitWeeklyHistory.length - 1 ? { ...item, completed: completedTotal } : item
-        )
+        const nextHist = upsertHistoryEntry(w.habitWeeklyHistory, today, { completed: completedTotal })
         return {
           ...w,
+          lastDateKey: today,
           habits: nextHabits,
           habitWeeklyHistory: nextHist,
           habitPointDates: shouldAward
@@ -1340,15 +1554,24 @@ export function AppProvider({ children }) {
         const updated = Math.max(0, w.waterGlasses + amount)
         return {
           ...w,
+          lastDateKey: today,
           waterGlasses: updated,
-          waterHistory: w.waterHistory.map((item, idx) =>
-            idx === w.waterHistory.length - 1 ? { ...item, glasses: updated } : item
-          ),
+          waterHistory: upsertHistoryEntry(w.waterHistory, today, { glasses: updated }),
         }
       },
       (prev) =>
         currentUser ? applyUserActivityUpdates(prev, currentUser.id, today) : {}
     )
+
+    if (currentUser?.id) {
+      syncWaterRecordToSupabase(
+        currentUser.id,
+        today,
+        nextGlasses,
+        currentWellness.waterGoal,
+        currentWellness.waterGoalDisabled
+      )
+    }
 
     addToast(
       hitGoal
@@ -1738,8 +1961,20 @@ export function AppProvider({ children }) {
 
   const setSleepCheckIn = (choice) => {
     const today = getTodayKey()
+    const hours = computeSleepDurationHours(
+      currentWellness.sleepSchedule?.actualBedtime,
+      currentWellness.sleepSchedule?.actualWakeup
+    )
     updateCurrentWellness(
-      { sleepScheduleFollowed: choice },
+      (w) => ({
+        ...w,
+        lastDateKey: today,
+        sleepScheduleFollowed: choice,
+        sleepHistory: upsertHistoryEntry(w.sleepHistory, today, {
+          hours,
+          followed: choice === 'Yes, mostly',
+        }),
+      }),
       (prev) =>
         currentUser
           ? applyUserActivityUpdates(prev, currentUser.id, today, {
@@ -1747,6 +1982,14 @@ export function AppProvider({ children }) {
             })
           : {}
     )
+    if (currentUser?.id) {
+      syncSleepRecordToSupabase(
+        currentUser.id,
+        today,
+        { ...currentWellness, sleepScheduleFollowed: choice },
+        hours
+      )
+    }
     addToast(
       language === 'te'
         ? 'ఈరోజు నిద్ర చెక్-ఇన్ సేవ్ చేసినందుకు ధన్యవాదాలు!'
@@ -1887,14 +2130,13 @@ export function AppProvider({ children }) {
 
   const logSteps = (stepsValue) => {
     const today = getTodayKey()
-    const num = Math.max(0, Number(stepsValue) || 0)
+    const num = Math.max(0, Math.round(Number(stepsValue) || 0))
     updateCurrentWellness(
       (w) => ({
         ...w,
+        lastDateKey: today,
         stepsToday: num,
-        stepHistory: w.stepHistory.map((item, idx) =>
-          idx === w.stepHistory.length - 1 ? { ...item, steps: num } : item
-        ),
+        stepHistory: upsertHistoryEntry(w.stepHistory, today, { steps: num }),
       }),
       (prev, nextW) => {
         if (!currentUser) return {}
@@ -1903,6 +2145,9 @@ export function AppProvider({ children }) {
         })
       }
     )
+    if (currentUser?.id) {
+      syncStepRecordToSupabase(currentUser.id, today, num, currentWellness.stepsGoal)
+    }
     addToast(
       language === 'te'
         ? `ఈరోజు ${num.toLocaleString()} అడుగులు నమోదయ్యాయి!`
@@ -1911,9 +2156,180 @@ export function AppProvider({ children }) {
     )
   }
 
+  const recordAutoStepIncrement = useCallback(() => {
+    const today = getLocalDateKey()
+    const uid = stateRef.current.currentUserId
+    if (!uid) return
+
+    let syncedSteps = 0
+    let syncedGoal = 7000
+    let reachedGoalNow = false
+
+    setState((prev) => {
+      const rolled = rolloverStateToDate(prev, today).nextState
+      const w = resolveUserWellness(rolled, uid)
+      const nextSteps = (Number(w.stepsToday) || 0) + 1
+      syncedSteps = nextSteps
+      syncedGoal = w.stepsGoal || 7000
+      reachedGoalNow = (Number(w.stepsToday) || 0) < syncedGoal && nextSteps >= syncedGoal
+
+      const nextW = {
+        ...w,
+        lastDateKey: today,
+        stepsToday: nextSteps,
+        stepHistory: upsertHistoryEntry(w.stepHistory, today, { steps: nextSteps }),
+      }
+
+      const activityUpdates = applyUserActivityUpdates(rolled, uid, today, {
+        extraBadges: nextSteps >= syncedGoal ? ['Walking Star'] : [],
+      })
+
+      return {
+        ...rolled,
+        ...activityUpdates,
+        wellnessByUser: {
+          ...rolled.wellnessByUser,
+          [uid]: nextW,
+        },
+      }
+    })
+
+    if (reachedGoalNow) {
+      addToast(
+        language === 'te'
+          ? '🎉 ఈరోజు అడుగుల లక్ష్యం పూర్తయింది!'
+          : '🎉 Daily step goal reached while walking!',
+        'success'
+      )
+    }
+
+    pendingStepSyncRef.current += 1
+    const now = Date.now()
+    if (pendingStepSyncRef.current >= 5 || now - lastStepSyncAtRef.current >= 4000) {
+      pendingStepSyncRef.current = 0
+      lastStepSyncAtRef.current = now
+      syncStepRecordToSupabase(uid, today, syncedSteps, syncedGoal)
+    }
+  }, [addToast, language, syncStepRecordToSupabase])
+
+  const disableAutoStepSensor = useCallback(() => {
+    if (typeof window !== 'undefined' && motionHandlerRef.current) {
+      window.removeEventListener('devicemotion', motionHandlerRef.current)
+    }
+    motionHandlerRef.current = null
+    if (noSignalTimerRef.current) {
+      clearTimeout(noSignalTimerRef.current)
+      noSignalTimerRef.current = null
+    }
+    const uid = stateRef.current.currentUserId
+    if (uid) {
+      const w = resolveUserWellness(stateRef.current, uid)
+      syncStepRecordToSupabase(uid, getLocalDateKey(), w.stepsToday, w.stepsGoal)
+    }
+    pendingStepSyncRef.current = 0
+    setAutoStepStatus('idle')
+  }, [syncStepRecordToSupabase])
+
+  const enableAutoStepSensor = async () => {
+    if (!isMotionSensorSupported()) {
+      setAutoStepStatus('unsupported')
+      addToast(
+        language === 'te'
+          ? 'ఈ బ్రౌజర్‌లో మోషన్ సెన్సార్ అందుబాటులో లేదు — +500 లేదా మాన్యువల్ నమోదు వాడండి.'
+          : 'Motion sensors are unavailable in this browser — use +500 or manual entry.',
+        'info'
+      )
+      return { ok: false, status: 'unsupported' }
+    }
+
+    // Must invoke requestPermission synchronously inside the user gesture on iOS Safari
+    if (needsIOSMotionPermission()) {
+      try {
+        const perm = await window.DeviceMotionEvent.requestPermission()
+        if (perm !== 'granted') {
+          setAutoStepStatus('permission_denied')
+          addToast(
+            language === 'te'
+              ? 'మోషన్ సెన్సార్ అనుమతి నిరాకరించబడింది. మాన్యువల్ లేదా +500 వాడండి.'
+              : 'Motion permission was declined. You can still use +500 or manual entry.',
+            'info'
+          )
+          return { ok: false, status: 'permission_denied' }
+        }
+      } catch {
+        setAutoStepStatus('permission_denied')
+        return { ok: false, status: 'permission_denied' }
+      }
+    }
+
+    if (motionHandlerRef.current && typeof window !== 'undefined') {
+      window.removeEventListener('devicemotion', motionHandlerRef.current)
+    }
+    if (noSignalTimerRef.current) {
+      clearTimeout(noSignalTimerRef.current)
+    }
+
+    motionEventSeenRef.current = false
+    const detector = createStepPeakDetector({
+      onStep: () => {
+        setSessionAutoSteps((s) => s + 1)
+        recordAutoStepIncrement()
+      },
+    })
+    motionDetectorRef.current = detector
+
+    const onMotion = (ev) => {
+      const mag = extractAccelerationMagnitude(ev)
+      if (mag === null) return
+      if (!motionEventSeenRef.current) {
+        motionEventSeenRef.current = true
+        setAutoStepStatus('listening')
+      }
+      detector.processSample(mag, Date.now())
+    }
+
+    motionHandlerRef.current = onMotion
+    window.addEventListener('devicemotion', onMotion)
+    setAutoStepStatus('listening')
+    setSessionAutoSteps(0)
+
+    noSignalTimerRef.current = setTimeout(() => {
+      if (!motionEventSeenRef.current) {
+        setAutoStepStatus('no_sensor_data')
+      }
+    }, 2500)
+
+    addToast(
+      language === 'te'
+        ? 'ఆటో స్టెప్ సెన్సార్ ఆన్ అయింది! ఫోన్ జేబులో లేదా చేతిలో ఉంచి నడవండి.'
+        : 'Auto Step Sensor enabled! Walk with your phone to count steps automatically.',
+      'success'
+    )
+    return { ok: true, status: 'listening' }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (typeof window !== 'undefined' && motionHandlerRef.current) {
+        window.removeEventListener('devicemotion', motionHandlerRef.current)
+      }
+      if (noSignalTimerRef.current) clearTimeout(noSignalTimerRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!currentUser && autoStepStatus !== 'idle') {
+      disableAutoStepSensor()
+    }
+  }, [currentUser, autoStepStatus, disableAutoStepSensor])
+
   const updateStepsGoal = (goal) => {
+    const today = getTodayKey()
     const num = Math.max(500, Number(goal) || 7000)
     updateCurrentWellness({ stepsGoal: num })
+    if (currentUser?.id) {
+      syncStepRecordToSupabase(currentUser.id, today, currentWellness.stepsToday, num)
+    }
     addToast(
       language === 'te'
         ? `రోజువారీ అడుగుల లక్ష్యం ${num.toLocaleString()} కి సెట్ చేయబడింది.`
@@ -1923,7 +2339,17 @@ export function AppProvider({ children }) {
   }
 
   const updateWaterSettings = (updates) => {
+    const today = getTodayKey()
     updateCurrentWellness(updates)
+    if (currentUser?.id) {
+      syncWaterRecordToSupabase(
+        currentUser.id,
+        today,
+        currentWellness.waterGlasses,
+        updates.waterGoal ?? currentWellness.waterGoal,
+        updates.waterGoalDisabled ?? currentWellness.waterGoalDisabled
+      )
+    }
     addToast(
       language === 'te' ? 'నీటి ట్రాకర్ సెట్టింగ్స్ సేవ్ అయ్యాయి.' : 'Water tracker settings saved.',
       'success'
@@ -1932,31 +2358,25 @@ export function AppProvider({ children }) {
 
   const logSleepEntry = ({ preferredBedtime, preferredWakeup, actualBedtime, actualWakeup, goalHours, followed }) => {
     const today = getTodayKey()
-    const parseMins = (hhmm) => {
-      const [h, m] = (hhmm || '22:30').split(':').map(Number)
-      return (h || 0) * 60 + (m || 0)
+    const durationHours = computeSleepDurationHours(actualBedtime, actualWakeup)
+    const nextSchedule = {
+      preferredBedtime,
+      preferredWakeup,
+      actualBedtime,
+      actualWakeup,
+      goalHours: Number(goalHours) || 8,
     }
-    let start = parseMins(actualBedtime)
-    let end = parseMins(actualWakeup)
-    if (end <= start) end += 24 * 60
-    const durationHours = Number(((end - start) / 60).toFixed(1))
 
     updateCurrentWellness(
       (w) => ({
         ...w,
-        sleepSchedule: {
-          preferredBedtime,
-          preferredWakeup,
-          actualBedtime,
-          actualWakeup,
-          goalHours: Number(goalHours) || 8,
-        },
+        lastDateKey: today,
+        sleepSchedule: nextSchedule,
         sleepScheduleFollowed: followed,
-        sleepHistory: w.sleepHistory.map((item, idx) =>
-          idx === w.sleepHistory.length - 1
-            ? { ...item, hours: durationHours, followed: followed === 'Yes, mostly' }
-            : item
-        ),
+        sleepHistory: upsertHistoryEntry(w.sleepHistory, today, {
+          hours: durationHours,
+          followed: followed === 'Yes, mostly',
+        }),
       }),
       (prev) => {
         if (!currentUser) return {}
@@ -1965,6 +2385,14 @@ export function AppProvider({ children }) {
         })
       }
     )
+    if (currentUser?.id) {
+      syncSleepRecordToSupabase(
+        currentUser.id,
+        today,
+        { sleepSchedule: nextSchedule, sleepScheduleFollowed: followed },
+        durationHours
+      )
+    }
     addToast(
       language === 'te'
         ? `నిద్ర లాగ్ సేవ్ అయింది (~${durationHours} గం). జాగ్రత్తగా విశ్రాంతి తీసుకోండి!`
@@ -2124,6 +2552,7 @@ export function AppProvider({ children }) {
     <AppContext.Provider
       value={{
         state,
+        todayKey: state.currentDateKey || getTodayKey(),
         language,
         setLanguage,
         currentUser,
@@ -2135,6 +2564,11 @@ export function AppProvider({ children }) {
         toasts,
         isLoading,
         isSupabaseConfigured,
+        autoStepSupported,
+        autoStepStatus,
+        sessionAutoSteps,
+        enableAutoStepSensor,
+        disableAutoStepSensor,
         addToast,
         dismissToast,
         signUp,

@@ -24,7 +24,6 @@ import { useApp } from '../context/AppContext'
 import { CHALLENGE_CATEGORIES, ROOM_TYPES } from '../data/demoData'
 import { localizeItem, t } from '../data/i18n'
 import {
-  getTodayKey,
   getRoomChallengesForDate,
   getRoomMysteryForDate,
 } from '../data/challengesData'
@@ -38,6 +37,7 @@ import { ReportContentModal } from '../components/ReportContentModal'
 export function RoomsPage() {
   const {
     state,
+    todayKey,
     language,
     currentUser,
     allRoomUsers,
@@ -91,7 +91,7 @@ export function RoomsPage() {
   const activeRoom =
     userRooms.find((r) => r.id === selectedRoomId) || userRooms[0] || null
 
-  const today = getTodayKey()
+  const today = todayKey
   const weeklyKey = `week-${today.slice(0, 7)}`
 
   const toggleCategory = (list, setter, catId) => {

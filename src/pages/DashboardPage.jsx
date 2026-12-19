@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import {
   Newspaper,
   Lightbulb,
@@ -20,6 +20,8 @@ import {
   X,
   SkipForward,
   Check,
+  Sparkles,
+  ExternalLink,
 } from 'lucide-react'
 import {
   ResponsiveContainer,
@@ -32,9 +34,20 @@ import {
 } from 'recharts'
 import { useApp } from '../context/AppContext'
 import { DEMO_DASHBOARD_PREVIEW, CHALLENGE_CATEGORIES } from '../data/demoData'
+import { buildQuizQuestions } from '../data/knowledgeHubData'
+import {
+  fetchDailyFacts,
+  fetchDailyHistory,
+  fetchDailyNews,
+  fetchDailyQuizQuestions,
+  fetchDailyRiddle,
+  getLocalFactsForDate,
+  getLocalHistoryForDate,
+  getLocalNewsForDate,
+  getLocalRiddlesForDate,
+} from '../lib/dailyContentService'
 import { localizeItem, t } from '../data/i18n'
 import {
-  getTodayKey,
   getFormattedTodayLabel,
   getRoomChallengesForDate,
   getRoomMysteryForDate,
@@ -49,13 +62,15 @@ import {
 export function DashboardPage({ onNavigate }) {
   const {
     state,
+    todayKey,
     language,
     currentUser,
     currentWellness,
     userRooms,
+    autoStepStatus,
     toggleHabitStatus,
     addWaterGlass,
-    nextFact,
+    logSteps,
     toggleSaveFact,
     revealRoomMystery,
     revealMysteryPreview,
@@ -66,10 +81,138 @@ export function DashboardPage({ onNavigate }) {
   } = useApp()
 
   const [newsModalOpen, setNewsModalOpen] = useState(false)
-  const [warmupAnswer, setWarmupAnswer] = useState(null)
+  const [warmupAnswerIdx, setWarmupAnswerIdx] = useState(null)
 
-  const today = getTodayKey()
+  const today = todayKey
   const todayLabel = getFormattedTodayLabel(language)
+
+  // Daily updating News, Fact, History, Riddle, and Quiz Warm-Up
+  const [newsOffset, setNewsOffset] = useState(0)
+  const [newsItem, setNewsItem] = useState(
+    () => getLocalNewsForDate({ dateKey: today, language })[0]
+  )
+  const [newsHasLive, setNewsHasLive] = useState(false)
+  const [loadingNews, setLoadingNews] = useState(false)
+
+  const [factOffset, setFactOffset] = useState(0)
+  const [currentFact, setCurrentFact] = useState(
+    () => getLocalFactsForDate({ dateKey: today, language })[0]
+  )
+  const [factHasLive, setFactHasLive] = useState(false)
+  const [loadingFact, setLoadingFact] = useState(false)
+
+  const [historyOffset, setHistoryOffset] = useState(0)
+  const [history, setHistory] = useState(
+    () => getLocalHistoryForDate({ dateKey: today, language })[0]
+  )
+  const [historyHasLive, setHistoryHasLive] = useState(false)
+  const [loadingHistory, setLoadingHistory] = useState(false)
+
+  const [riddleOffset, setRiddleOffset] = useState(0)
+  const [dailyRiddle, setDailyRiddle] = useState(
+    () => getLocalRiddlesForDate({ dateKey: today })[0]
+  )
+  const [riddleRevealed, setRiddleRevealed] = useState(false)
+  const [loadingRiddle, setLoadingRiddle] = useState(false)
+
+  const [quizOffset, setQuizOffset] = useState(0)
+  const [warmupQuiz, setWarmupQuiz] = useState(
+    () => buildQuizQuestions({ category: 'Mixed Quiz', difficulty: 'Beginner', count: 5, lang: language, dateKey: today })[0]
+  )
+  const [loadingQuiz, setLoadingQuiz] = useState(false)
+
+  const loadDashboardNews = useCallback(
+    async ({ forceRefresh = false, nextOffset = newsOffset } = {}) => {
+      setLoadingNews(true)
+      const res = await fetchDailyNews({ dateKey: today, language, forceRefresh, offset: nextOffset })
+      setLoadingNews(false)
+      if (res.articles.length > 0) {
+        setNewsItem(res.articles[0])
+        setNewsHasLive(res.hasLive)
+      }
+    },
+    [today, language, newsOffset]
+  )
+
+  const loadDashboardFact = useCallback(
+    async ({ forceRefresh = false, nextOffset = factOffset } = {}) => {
+      setLoadingFact(true)
+      const res = await fetchDailyFacts({ dateKey: today, language, forceRefresh, offset: nextOffset })
+      setLoadingFact(false)
+      if (res.featured) {
+        setCurrentFact(res.featured)
+        setFactHasLive(res.hasLive)
+      }
+    },
+    [today, language, factOffset]
+  )
+
+  const loadDashboardHistory = useCallback(
+    async ({ forceRefresh = false, nextOffset = historyOffset } = {}) => {
+      setLoadingHistory(true)
+      const res = await fetchDailyHistory({ dateKey: today, language, forceRefresh, offset: nextOffset })
+      setLoadingHistory(false)
+      if (res.events.length > 0) {
+        setHistory(res.events[0])
+        setHistoryHasLive(res.hasLive)
+      }
+    },
+    [today, language, historyOffset]
+  )
+
+  const loadDashboardRiddle = useCallback(
+    async ({ forceRefresh = false, nextOffset = riddleOffset } = {}) => {
+      setLoadingRiddle(true)
+      const res = await fetchDailyRiddle({ dateKey: today, forceRefresh, offset: nextOffset })
+      setLoadingRiddle(false)
+      if (res.riddle) {
+        setDailyRiddle(res.riddle)
+      }
+    },
+    [today, riddleOffset]
+  )
+
+  const loadDashboardQuiz = useCallback(
+    async ({ forceRefresh = false, nextOffset = quizOffset } = {}) => {
+      setLoadingQuiz(true)
+      const res = await fetchDailyQuizQuestions({
+        category: 'Mixed Quiz',
+        difficulty: 'Beginner',
+        count: 5,
+        dateKey: today,
+        offset: nextOffset,
+        forceRefresh,
+        language,
+      })
+      setLoadingQuiz(false)
+      if (res.questions.length > 0) {
+        setWarmupQuiz(res.questions[0])
+        setWarmupAnswerIdx(null)
+      }
+    },
+    [today, language, quizOffset]
+  )
+
+  useEffect(() => {
+    loadDashboardNews({ forceRefresh: false, nextOffset: newsOffset })
+  }, [loadDashboardNews, newsOffset])
+
+  useEffect(() => {
+    loadDashboardFact({ forceRefresh: false, nextOffset: factOffset })
+  }, [loadDashboardFact, factOffset])
+
+  useEffect(() => {
+    loadDashboardHistory({ forceRefresh: false, nextOffset: historyOffset })
+  }, [loadDashboardHistory, historyOffset])
+
+  useEffect(() => {
+    loadDashboardRiddle({ forceRefresh: false, nextOffset: riddleOffset })
+  }, [loadDashboardRiddle, riddleOffset])
+
+  useEffect(() => {
+    loadDashboardQuiz({ forceRefresh: false, nextOffset: quizOffset })
+  }, [loadDashboardQuiz, quizOffset])
+
   const primaryRoom = userRooms[0] || null
   const equipped = state.equippedRewardsByUser?.[currentUser.id] || {}
 
@@ -81,16 +224,8 @@ export function DashboardPage({ onNavigate }) {
     ? Boolean(state.mysteryReveals[`${currentUser.id}:${primaryRoom.id}:${today}`])
     : state.mysteryRevealedToday
 
-  const currentFact = localizeItem(
-    DEMO_DASHBOARD_PREVIEW.dailyFacts[
-      state.factIndex % DEMO_DASHBOARD_PREVIEW.dailyFacts.length
-    ],
-    language
-  )
-  const isFactSaved = state.savedFactIds.includes(currentFact.id)
-  const news = localizeItem(DEMO_DASHBOARD_PREVIEW.newsPreview, language)
-  const history = localizeItem(DEMO_DASHBOARD_PREVIEW.historyToday, language)
-  const warmupQuiz = localizeItem(DEMO_DASHBOARD_PREVIEW.warmupQuiz, language)
+  const isFactSaved = currentFact ? state.savedFactIds.includes(currentFact.id) : false
+  const news = newsItem
 
   const waterPct = Math.min(
     100,
@@ -103,22 +238,23 @@ export function DashboardPage({ onNavigate }) {
   const visibleHabits = currentWellness.habits.filter((h) => !h.paused)
   const completedHabitsCount = visibleHabits.filter((h) => h.status === 'completed').length
 
-  const warmupOptions = warmupQuiz.options
+  const warmupOptions = warmupQuiz?.options || []
 
-  const handleWarmupPick = (optId) => {
-    setWarmupAnswer(optId)
-    if (optId === 'a') {
+  const handleWarmupPick = (optIdx) => {
+    setWarmupAnswerIdx(optIdx)
+    const isCorrect = optIdx === warmupQuiz.correctIndex
+    if (isCorrect) {
       addToast(
         language === 'te'
-          ? 'సరైన సమాధానం! శుక్ర గ్రహం ఒక భ్రమణానికి 243 రోజులు తీసుకుంటుంది.'
-          : 'Spot on! Venus takes 243 Earth days for one rotation.',
+          ? `సరైన సమాధానం! ${warmupQuiz.explanation}`
+          : `Spot on! ${warmupQuiz.explanation}`,
         'success'
       )
     } else {
       addToast(
         language === 'te'
-          ? 'మంచి ప్రయత్నం! శుక్ర గ్రహంపై రోజు సంవత్సరం కంటే పెద్దది (నెగటివ్ మార్కులు లేవు!).'
-          : 'Good try! Fun fact: Venus actually has the longest day (zero negative marking!).',
+          ? `మంచి ప్రయత్నం! ${warmupQuiz.explanation}`
+          : `Good try! ${warmupQuiz.explanation} (Zero negative marking!)`,
         'info'
       )
     }
@@ -437,39 +573,54 @@ export function DashboardPage({ onNavigate }) {
         {/* 5. Daily News */}
         <article className="cozy-card p-5 border-2 border-purple-200/80 flex flex-col justify-between gap-4">
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-violet-700">
                 <Newspaper className="w-4 h-4" /> {t('dailyNews', language)}
               </span>
               <span className="sticker-badge text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#FFFBEB] text-amber-800 border border-amber-200">
-                {t('demoDigest', language)}
+                {newsHasLive ? t('liveDailyTag', language) : t('dailyCuratedTag', language)}
               </span>
             </div>
             <h3 className="font-extrabold text-base text-purple-950 leading-snug">{news.headline}</h3>
-            <p className="text-xs text-purple-900/75 leading-relaxed font-medium">{news.summary}</p>
+            <p className="text-xs text-purple-900/75 leading-relaxed font-medium line-clamp-3">{news.summary}</p>
           </div>
 
-          <div className="flex items-center justify-between pt-3 border-t-2 border-purple-100/60">
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t-2 border-purple-100/60">
             <span className="text-[11px] font-semibold text-purple-800/55">{news.date}</span>
-            <button
-              type="button"
-              onClick={() => setNewsModalOpen(true)}
-              className="cozy-btn text-xs font-extrabold px-3.5 py-1.5 rounded-full bg-[#F7F3FF] text-violet-700 hover:bg-purple-100 cursor-pointer"
-            >
-              {t('readMore', language)} →
-            </button>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={loadingNews}
+                onClick={() => {
+                  const next = newsOffset + 1
+                  setNewsOffset(next)
+                  loadDashboardNews({ forceRefresh: true, nextOffset: next })
+                }}
+                className="cozy-btn inline-flex items-center gap-1 text-xs font-extrabold px-3 py-1.5 rounded-full bg-[#FFFDF9] border border-purple-200 text-violet-700 hover:bg-purple-50 cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3 h-3 ${loadingNews ? 'animate-spin' : ''}`} />
+                {t('refreshNext', language)}
+              </button>
+              <button
+                type="button"
+                onClick={() => setNewsModalOpen(true)}
+                className="cozy-btn text-xs font-extrabold px-3.5 py-1.5 rounded-full bg-[#F7F3FF] text-violet-700 hover:bg-purple-100 cursor-pointer"
+              >
+                {t('readMore', language)} →
+              </button>
+            </div>
           </div>
         </article>
 
         {/* 6. Did You Know? */}
         <article className="cozy-card bg-gradient-to-br from-[#EEFDF5] to-[#FFFDF9] p-5 border-2 border-emerald-200/90 flex flex-col justify-between gap-4">
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-700">
                 <Lightbulb className="w-4 h-4" /> {t('didYouKnow', language)}
               </span>
               <span className="sticker-badge text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#D1FAE5] text-emerald-900 border border-emerald-200">
-                {currentFact.category}
+                {factHasLive ? t('liveDailyTag', language) : currentFact.category}
               </span>
             </div>
             <h3 className="font-extrabold text-base text-purple-950 leading-snug">{currentFact.title}</h3>
@@ -490,10 +641,15 @@ export function DashboardPage({ onNavigate }) {
             </button>
             <button
               type="button"
-              onClick={nextFact}
-              className="cozy-btn inline-flex items-center gap-1 text-xs font-extrabold text-emerald-800 bg-[#FFFDF9] border border-emerald-200 px-3.5 py-1.5 rounded-full hover:bg-emerald-100 cursor-pointer"
+              disabled={loadingFact}
+              onClick={() => {
+                const next = factOffset + 1
+                setFactOffset(next)
+                loadDashboardFact({ forceRefresh: true, nextOffset: next })
+              }}
+              className="cozy-btn inline-flex items-center gap-1 text-xs font-extrabold text-emerald-800 bg-[#FFFDF9] border border-emerald-200 px-3.5 py-1.5 rounded-full hover:bg-emerald-100 cursor-pointer disabled:opacity-50"
             >
-              <RefreshCw className="w-3.5 h-3.5" /> {t('nextFact', language)}
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingFact ? 'animate-spin' : ''}`} /> {t('refreshNext', language)}
             </button>
           </div>
         </article>
@@ -501,55 +657,122 @@ export function DashboardPage({ onNavigate }) {
         {/* 7. Today in History */}
         <article className="cozy-card bg-gradient-to-br from-[#FFFBEB] to-[#FFFDF9] p-5 border-2 border-amber-200/90 flex flex-col justify-between gap-4">
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-amber-700">
                 <Landmark className="w-4 h-4" /> {t('todayInHistory', language)}
               </span>
               <span className="sticker-badge text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-[#FEF3C7] text-amber-900 border border-amber-200">
-                {history.date}
+                {historyHasLive ? `${history.date} • Live` : history.date}
               </span>
             </div>
             <h3 className="font-extrabold text-base text-purple-950 leading-snug">{history.title}</h3>
-            <p className="text-xs text-purple-900/75 leading-relaxed font-medium">{history.explanation}</p>
+            <p className="text-xs text-purple-900/75 leading-relaxed font-medium line-clamp-3">{history.explanation}</p>
           </div>
-          <p className="text-[11px] text-purple-900/70 pt-3 border-t-2 border-amber-100 font-semibold">
-            <span className="font-extrabold text-amber-800">{t('whyItMatters', language)}</span> {history.whyImportant}
-          </p>
+          <div className="flex items-center justify-between gap-2 pt-3 border-t-2 border-amber-100">
+            <p className="text-[11px] text-purple-900/70 font-semibold line-clamp-2">
+              <span className="font-extrabold text-amber-800">{t('whyItMatters', language)}</span> {history.whyImportant}
+            </p>
+            <button
+              type="button"
+              disabled={loadingHistory}
+              onClick={() => {
+                const next = historyOffset + 1
+                setHistoryOffset(next)
+                loadDashboardHistory({ forceRefresh: true, nextOffset: next })
+              }}
+              className="cozy-btn inline-flex items-center gap-1 text-xs font-extrabold text-amber-800 bg-[#FFFDF9] border border-amber-200 px-3 py-1.5 rounded-full hover:bg-amber-100 cursor-pointer shrink-0 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${loadingHistory ? 'animate-spin' : ''}`} /> {t('refreshNext', language)}
+            </button>
+          </div>
         </article>
+      </section>
+
+      {/* Daily Riddle Spotlight Card */}
+      <section className="cozy-card bg-gradient-to-r from-[#FFF5F8] via-[#FFFDF9] to-[#F7F3FF] p-5 border-2 border-pink-200/90 flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="space-y-1.5 max-w-2xl">
+          <div className="flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-pink-600">
+              <Sparkles className="w-4 h-4" /> {t('dailyRiddleTitle', language)}
+            </span>
+            <span className="sticker-badge text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-pink-100 text-pink-800 border border-pink-200">
+              {dailyRiddle.category || 'Riddle'} • {today}
+            </span>
+          </div>
+          <p className="text-sm sm:text-base font-extrabold text-purple-950">{dailyRiddle.riddle}</p>
+          {riddleRevealed && (
+            <p className="text-xs font-extrabold text-emerald-800 bg-[#EEFDF5] inline-block px-3 py-1 rounded-full border border-emerald-200">
+              {t('answerLabel', language)} {dailyRiddle.answer}
+            </p>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setRiddleRevealed((v) => !v)}
+            className="cozy-btn px-4 py-2 rounded-full bg-gradient-to-r from-violet-500 to-pink-400 text-white text-xs font-bold cursor-pointer"
+          >
+            {riddleRevealed ? t('hideAnswer', language) : t('revealAnswer', language)}
+          </button>
+          <button
+            type="button"
+            disabled={loadingRiddle}
+            onClick={() => {
+              const next = riddleOffset + 1
+              setRiddleOffset(next)
+              setRiddleRevealed(false)
+              loadDashboardRiddle({ forceRefresh: true, nextOffset: next })
+            }}
+            className="cozy-btn inline-flex items-center gap-1 px-4 py-2 rounded-full bg-[#FFFDF9] border border-pink-200 text-pink-700 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingRiddle ? 'animate-spin' : ''}`} />
+            {t('refreshNext', language)}
+          </button>
+        </div>
       </section>
 
       {/* Row: 8. Daily Quiz | 9. Personal Habits | 10. Wellness Trackers */}
       <section className="grid lg:grid-cols-3 gap-5">
         {/* 8. Daily Quiz */}
         <div className="cozy-card p-5 border-2 border-pink-200/80 space-y-3.5">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-pink-600">
               <HelpCircle className="w-4 h-4" /> {t('dailyQuizWarmup', language)}
             </span>
-            <span className="sticker-badge text-[11px] font-bold text-emerald-800 bg-[#EEFDF5] border border-emerald-200 px-2.5 py-0.5 rounded-full">
-              {t('pillZeroNegative', language)}
-            </span>
+            <button
+              type="button"
+              disabled={loadingQuiz}
+              onClick={() => {
+                const next = quizOffset + 1
+                setQuizOffset(next)
+                loadDashboardQuiz({ forceRefresh: true, nextOffset: next })
+              }}
+              className="cozy-btn inline-flex items-center gap-1 text-[11px] font-extrabold text-pink-700 bg-[#FFF5F8] border border-pink-200 px-2.5 py-1 rounded-full cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${loadingQuiz ? 'animate-spin' : ''}`} />
+              {t('refreshNext', language)}
+            </button>
           </div>
           <p className="text-sm font-extrabold text-purple-950">
             {warmupQuiz.question}
           </p>
           <div className="grid grid-cols-2 gap-2">
-            {warmupOptions.map((opt) => {
-              const picked = warmupAnswer === opt.id
-              const isCorrect = opt.id === 'a'
+            {warmupOptions.map((optText, idx) => {
+              const picked = warmupAnswerIdx === idx
+              const isCorrect = idx === warmupQuiz.correctIndex
               let cls = 'bg-[#FAF7F2] border-purple-100 text-purple-950 hover:border-pink-300'
-              if (warmupAnswer) {
+              if (warmupAnswerIdx !== null) {
                 if (isCorrect) cls = 'bg-[#EEFDF5] border-emerald-400 text-emerald-900 font-extrabold'
                 else if (picked) cls = 'bg-[#FFFBEB] border-amber-300 text-amber-900'
               }
               return (
                 <button
-                  key={opt.id}
+                  key={`${warmupQuiz.id}-${idx}`}
                   type="button"
-                  onClick={() => handleWarmupPick(opt.id)}
+                  onClick={() => handleWarmupPick(idx)}
                   className={`cozy-btn p-2.5 rounded-2xl border-2 text-xs font-bold text-left cursor-pointer ${cls}`}
                 >
-                  {opt.text}
+                  {optText}
                 </button>
               )
             })}
@@ -634,18 +857,29 @@ export function DashboardPage({ onNavigate }) {
             <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-emerald-700">
               <HeartPulse className="w-4 h-4" /> {t('wellnessTrackers', language)}
             </span>
-            <span className="text-[11px] font-semibold text-purple-900/50">{t('manualEntry', language)}</span>
+            <span className="text-[11px] font-semibold text-purple-900/50">
+              {autoStepStatus === 'listening' ? t('autoSensorActive', language) : t('autoAndManualEntry', language)}
+            </span>
           </div>
 
           {/* Steps */}
           <div className="space-y-1">
-            <div className="flex items-center justify-between text-xs">
+            <div className="flex items-center justify-between text-xs gap-2">
               <span className="inline-flex items-center gap-1 font-bold text-purple-950">
                 <Footprints className="w-3.5 h-3.5 text-violet-600" /> {t('stepsLabel', language)}
               </span>
-              <span className="font-extrabold text-purple-950">
-                {currentWellness.stepsToday.toLocaleString()} / {currentWellness.stepsGoal.toLocaleString()}
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="font-extrabold text-purple-950">
+                  {currentWellness.stepsToday.toLocaleString()} / {currentWellness.stepsGoal.toLocaleString()}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => logSteps(currentWellness.stepsToday + 500)}
+                  className="cozy-btn px-2.5 py-0.5 rounded-full bg-[#F7F3FF] hover:bg-purple-100 text-violet-800 border border-purple-200 font-bold text-[11px] cursor-pointer"
+                >
+                  +500
+                </button>
+              </div>
             </div>
             <div className="h-2.5 rounded-full bg-[#F7F3FF] overflow-hidden border border-purple-100">
               <div
@@ -747,7 +981,7 @@ export function DashboardPage({ onNavigate }) {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <span className="text-xs font-extrabold uppercase tracking-wider text-violet-700">
-                  {news.category} • Demo Content
+                  {news.category} • {newsHasLive ? t('liveDailyTag', language) : t('dailyCuratedTag', language)}
                 </span>
                 <h3 className="text-xl font-extrabold text-purple-950 mt-1">{news.headline}</h3>
               </div>
@@ -765,9 +999,21 @@ export function DashboardPage({ onNavigate }) {
               <p className="text-xs font-extrabold text-violet-800 mb-1">{t('whyNewsMatters', language)}</p>
               <p className="text-xs text-purple-950/80 leading-relaxed font-medium">{news.whyItMatters}</p>
             </div>
-            <div className="flex items-center justify-between text-xs font-semibold text-purple-900/60 pt-2 border-t border-purple-100">
-              <span>Source: {news.source}</span>
-              <span>{news.date}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-purple-900/60 pt-2 border-t border-purple-100">
+              <span>Source: {news.source} • {news.date}</span>
+              {news.readUrl &&
+                news.readUrl !== '#live' &&
+                news.readUrl !== '#demo-article' &&
+                news.readUrl !== '#daily-curated' && (
+                  <a
+                    href={news.readUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-xs font-bold text-violet-700 hover:underline"
+                  >
+                    {t('openSourceArticle', language)} <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
             </div>
           </div>
         </div>

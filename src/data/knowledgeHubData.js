@@ -2,6 +2,29 @@
 // Supports English ('en') and Telugu ('te') via localizeItem().
 
 import { localizeItem } from './i18n.js'
+import {
+  EXTRA_FACTS_POOL,
+  DAILY_RIDDLES_POOL,
+  EXTRA_QUIZ_POOL,
+  EXTRA_NEWS_POOL,
+  EXTRA_HISTORY_POOL,
+} from './dailyPoolsData.js'
+
+export function hashDateKey(dateKey = '') {
+  let hash = 2166136261
+  const str = String(dateKey)
+  for (let i = 0; i < str.length; i += 1) {
+    hash ^= str.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return hash >>> 0
+}
+
+export function rotatePoolByDate(pool = [], dateKey = '', offset = 0) {
+  if (!Array.isArray(pool) || pool.length === 0) return []
+  const startIdx = (hashDateKey(dateKey) + Math.max(0, Number(offset) || 0)) % pool.length
+  return [...pool.slice(startIdx), ...pool.slice(0, startIdx)]
+}
 
 export const NEWS_CATEGORIES = [
   'All',
@@ -192,6 +215,12 @@ export const DEMO_NEWS_ARTICLES = [
       source: 'డెమో కల్చర్ & లెర్నింగ్',
     },
   },
+  ...EXTRA_NEWS_POOL.map((item) => ({
+    ...item,
+    date: 'Daily Curated',
+    readUrl: '#daily-curated',
+    isDemo: false,
+  })),
 ]
 
 export const FACT_CATEGORIES = [
@@ -334,7 +363,12 @@ export const DAILY_FACTS_BANK = [
       source: 'జియోలాజికల్ హెరిటేజ్ డైజెస్ట్ (డెమో)',
     },
   },
+  ...EXTRA_FACTS_POOL,
 ]
+
+export const DAILY_RIDDLES_BANK = DAILY_RIDDLES_POOL
+
+export const DAILY_HISTORY_POOL = EXTRA_HISTORY_POOL
 
 export const TODAY_IN_HISTORY_EVENTS = [
   {
@@ -740,23 +774,35 @@ export const QUIZ_QUESTIONS_BANK = [
       explanation: '1729 = 1³ + 12³ మరియు 9³ + 10³ అని శ్రీనివాస రామానుజన్ క్షణంలో గుర్తించారు!',
     },
   },
+  ...EXTRA_QUIZ_POOL,
 ]
 
-export function buildQuizQuestions({ category = 'Mixed Quiz', difficulty = 'Beginner', count = 5, lang = 'en' }) {
-  let pool = QUIZ_QUESTIONS_BANK.filter((q) => {
+export function buildQuizQuestions({
+  category = 'Mixed Quiz',
+  difficulty = 'Beginner',
+  count = 5,
+  lang = 'en',
+  dateKey = '',
+  offset = 0,
+}) {
+  const rotatedBank = dateKey
+    ? rotatePoolByDate(QUIZ_QUESTIONS_BANK, `${dateKey}:${category}:${difficulty}`, offset)
+    : QUIZ_QUESTIONS_BANK
+
+  let pool = rotatedBank.filter((q) => {
     const catOk = category === 'Mixed Quiz' || q.category === category
     const diffOk = difficulty === 'All' || q.difficulty === difficulty
     return catOk && diffOk
   })
 
   if (pool.length < count) {
-    const catPool = QUIZ_QUESTIONS_BANK.filter(
+    const catPool = rotatedBank.filter(
       (q) => (category === 'Mixed Quiz' || q.category === category) && !pool.some((p) => p.id === q.id)
     )
     pool = [...pool, ...catPool]
   }
   if (pool.length < count) {
-    const rest = QUIZ_QUESTIONS_BANK.filter((q) => !pool.some((p) => p.id === q.id))
+    const rest = rotatedBank.filter((q) => !pool.some((p) => p.id === q.id))
     pool = [...pool, ...rest]
   }
   return pool.slice(0, Math.min(10, Math.max(5, count))).map((q) => localizeItem(q, lang))

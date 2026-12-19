@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   CheckCircle2,
   Footprints,
@@ -12,7 +12,8 @@ import {
   Pencil,
   Trash2,
   Bell,
-  RotateCcw,
+  CalendarCheck2,
+  Activity,
   Users,
 } from 'lucide-react'
 import {
@@ -56,12 +57,16 @@ function computeHoursBetween(bed, wake) {
 
 export function WellnessPage() {
   const {
-    state,
+    todayKey,
     language,
     allRoomUsers,
     currentWellness,
     getWellnessForUser,
     userRooms,
+    autoStepStatus,
+    sessionAutoSteps,
+    enableAutoStepSensor,
+    disableAutoStepSensor,
     addHabit,
     editHabit,
     deleteHabit,
@@ -71,7 +76,6 @@ export function WellnessPage() {
     addWaterGlass,
     updateWaterSettings,
     logSleepEntry,
-    resetDailyWellness,
   } = useApp()
 
   const [tab, setTab] = useState('habits') // 'habits' | 'steps' | 'water' | 'sleep'
@@ -90,6 +94,19 @@ export function WellnessPage() {
   // Water state
   const [customWaterAdd, setCustomWaterAdd] = useState('2')
   const [waterGoalInput, setWaterGoalInput] = useState(String(currentWellness.waterGoal))
+
+  // Keep local inputs synchronized when automatic day-to-day reset or sensor steps update wellness
+  useEffect(() => {
+    setStepsInput(String(currentWellness.stepsToday))
+  }, [currentWellness.stepsToday])
+
+  useEffect(() => {
+    setStepsGoalInput(String(currentWellness.stepsGoal))
+  }, [currentWellness.stepsGoal])
+
+  useEffect(() => {
+    setWaterGoalInput(String(currentWellness.waterGoal))
+  }, [currentWellness.waterGoal])
 
   // Sleep state
   const [prefBed, setPrefBed] = useState(currentWellness.sleepSchedule.preferredBedtime)
@@ -122,11 +139,6 @@ export function WellnessPage() {
     const nextVal = currentWellness.stepsToday + delta
     setStepsInput(String(nextVal))
     logSteps(nextVal)
-  }
-
-  const handleStartFreshDay = () => {
-    resetDailyWellness()
-    setStepsInput('0')
   }
 
   const activeHabits = currentWellness.habits.filter((h) => !h.paused)
@@ -188,13 +200,10 @@ export function WellnessPage() {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={handleStartFreshDay}
-          className="cozy-btn inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#FFFDF9] border-2 border-purple-200 text-xs font-bold text-purple-900 hover:bg-[#F7F3FF] cursor-pointer self-start sm:self-center shrink-0"
-        >
-          <RotateCcw className="w-3.5 h-3.5 text-violet-600" /> {t('startFreshDay', language)}
-        </button>
+        <span className="sticker-badge inline-flex items-center gap-1.5 px-4 py-2 rounded-full bg-[#FFFDF9] border-2 border-emerald-200 text-xs font-bold text-emerald-800 self-start sm:self-center shrink-0">
+          <CalendarCheck2 className="w-3.5 h-3.5 text-emerald-600" />
+          {t('autoDailyResetBadge', language, { date: todayKey })}
+        </span>
       </div>
 
       {/* Quick Daily Wellness Snapshot */}
@@ -475,17 +484,68 @@ export function WellnessPage() {
         <div className="grid lg:grid-cols-12 gap-6 items-start">
           <div className="lg:col-span-6 space-y-5">
             <div className="cozy-card p-6 border-2 border-purple-200/80 space-y-4">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="text-xl font-extrabold text-purple-950">
                   {t('dailyStepTracker', language)}
                 </h2>
-                <span className="sticker-badge text-[11px] font-bold px-3 py-1 rounded-full bg-[#FFFBEB] text-amber-800 border border-amber-200">
-                  {t('manualEntry', language)}
+                <span
+                  className={`sticker-badge inline-flex items-center gap-1.5 text-[11px] font-bold px-3 py-1 rounded-full border ${
+                    autoStepStatus === 'listening'
+                      ? 'bg-[#EEFDF5] text-emerald-800 border-emerald-200'
+                      : 'bg-[#FFFBEB] text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {autoStepStatus === 'listening' && (
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                  )}
+                  {autoStepStatus === 'listening'
+                    ? `${t('autoSensorActive', language)} (+${sessionAutoSteps})`
+                    : t('autoAndManualEntry', language)}
                 </span>
               </div>
               <p className="text-xs text-purple-900/70 font-medium">
-                {t('stepsBrowserNote', language)}
+                {t('stepsSensorNote', language)}
               </p>
+
+              {/* Phone Motion Pedometer Controls */}
+              <div className="p-3.5 rounded-3xl bg-[#F7F3FF] border-2 border-purple-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <p className="text-xs font-extrabold text-purple-950 flex items-center gap-1.5">
+                    <Activity className="w-4 h-4 text-violet-600" />
+                    {autoStepStatus === 'listening'
+                      ? 'Live Step Peak Detection On'
+                      : 'Phone Motion Pedometer'}
+                  </p>
+                  <p className="text-[11px] font-semibold text-purple-900/70">
+                    {autoStepStatus === 'listening'
+                      ? 'Counting footsteps automatically and syncing to today’s record.'
+                      : autoStepStatus === 'permission_denied'
+                        ? 'Motion permission was declined — use +500 or manual entry below.'
+                        : autoStepStatus === 'no_sensor_data' || autoStepStatus === 'unsupported'
+                          ? 'No accelerometer signal detected on this browser — use +500 or manual entry.'
+                          : 'Works on iOS & Android mobile browsers while walking.'}
+                  </p>
+                </div>
+                {autoStepStatus === 'listening' ? (
+                  <button
+                    type="button"
+                    onClick={disableAutoStepSensor}
+                    className="cozy-btn inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-[#FFFDF9] border-2 border-rose-200 text-rose-700 text-xs font-extrabold cursor-pointer shrink-0"
+                  >
+                    <PauseCircle className="w-4 h-4" />
+                    {t('pauseAutoStepSensor', language)}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={enableAutoStepSensor}
+                    className="cozy-btn inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 text-white text-xs font-extrabold cursor-pointer shrink-0 shadow-xs"
+                  >
+                    <Activity className="w-4 h-4" />
+                    {t('enableAutoStepSensor', language)}
+                  </button>
+                )}
+              </div>
 
               <div className="space-y-1.5">
                 <div className="flex justify-between text-sm font-extrabold text-purple-950">
@@ -503,7 +563,7 @@ export function WellnessPage() {
               </div>
 
               <div className="flex flex-wrap gap-2">
-                {[1000, 2500].map((amt) => (
+                {[500, 1000, 2500].map((amt) => (
                   <button
                     key={amt}
                     type="button"

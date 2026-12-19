@@ -9,13 +9,14 @@ import {
   Bookmark,
   Share2,
   RefreshCw,
-  Check,
   Clock,
   RotateCcw,
   Sparkles,
   X,
   Trophy,
   ExternalLink,
+  Eye,
+  EyeOff,
 } from 'lucide-react'
 import { useApp } from '../context/AppContext'
 import {
@@ -23,20 +24,31 @@ import {
   DEMO_NEWS_ARTICLES,
   FACT_CATEGORIES,
   DAILY_FACTS_BANK,
-  TODAY_IN_HISTORY_EVENTS,
+  DAILY_RIDDLES_BANK,
   QUIZ_CATEGORIES,
   QUIZ_DIFFICULTIES,
   QUIZ_QUESTIONS_BANK,
-  buildQuizQuestions,
 } from '../data/knowledgeHubData'
 import { getLocalizedLabel, localizeItem, t } from '../data/i18n'
-import { isLiveNewsConfigured, fetchLiveNewsArticles } from '../lib/liveIntegrations'
+import {
+  fetchDailyFacts,
+  fetchDailyHistory,
+  fetchDailyNews,
+  fetchDailyQuizQuestions,
+  fetchDailyRiddle,
+  formatMonthDayFromDateKey,
+  getLocalFactsForDate,
+  getLocalHistoryForDate,
+  getLocalNewsForDate,
+  getLocalRiddlesForDate,
+} from '../lib/dailyContentService'
 import { AvatarBadge } from '../components/AvatarBadge'
 import { GreetingBuddyMascot } from '../components/CuteMascots'
 
 export function KnowledgeHubPage() {
   const {
     state,
+    todayKey,
     language,
     currentUser,
     allRoomUsers,
@@ -47,50 +59,135 @@ export function KnowledgeHubPage() {
     addToast,
   } = useApp()
 
-  const [activeSubTab, setActiveSubTab] = useState('news') // 'news' | 'facts' | 'history' | 'quiz' | 'buddy' | 'learning'
+  const [activeSubTab, setActiveSubTab] = useState('news') // 'news' | 'facts' | 'riddles' | 'history' | 'quiz' | 'buddy' | 'learning'
 
   // News state
   const [newsCategory, setNewsCategory] = useState('All')
+  const [newsOffset, setNewsOffset] = useState(0)
   const [selectedArticle, setSelectedArticle] = useState(null)
-  const [liveNews, setLiveNews] = useState([])
+  const [liveNews, setLiveNews] = useState(() =>
+    getLocalNewsForDate({ dateKey: todayKey, category: 'All', language })
+  )
   const [usingLiveNews, setUsingLiveNews] = useState(false)
   const [loadingNews, setLoadingNews] = useState(false)
 
-  const loadLiveNews = useCallback(async () => {
-    if (!isLiveNewsConfigured) {
-      setUsingLiveNews(false)
-      setLiveNews([])
-      return
-    }
-    setLoadingNews(true)
-    const res = await fetchLiveNewsArticles({ category: newsCategory, language })
-    setLoadingNews(false)
-    if (res.ok && res.articles.length > 0) {
+  const loadLiveNews = useCallback(
+    async ({ forceRefresh = false, nextOffset = newsOffset } = {}) => {
+      setLoadingNews(true)
+      const res = await fetchDailyNews({
+        category: newsCategory,
+        language,
+        dateKey: todayKey,
+        forceRefresh,
+        offset: nextOffset,
+      })
+      setLoadingNews(false)
       setLiveNews(res.articles)
-      setUsingLiveNews(true)
-    } else {
-      setUsingLiveNews(false)
-      setLiveNews([])
-    }
-  }, [newsCategory, language])
+      setUsingLiveNews(res.hasLive)
+    },
+    [newsCategory, language, todayKey, newsOffset]
+  )
 
   useEffect(() => {
-    loadLiveNews()
-  }, [loadLiveNews])
+    loadLiveNews({ forceRefresh: false, nextOffset: newsOffset })
+  }, [loadLiveNews, newsOffset])
 
   // Did You Know state
   const [factCategory, setFactCategory] = useState('All')
   const [factCursor, setFactCursor] = useState(0)
+  const [factsList, setFactsList] = useState(() =>
+    getLocalFactsForDate({ dateKey: todayKey, category: 'All', language })
+  )
+  const [factsHasLive, setFactsHasLive] = useState(false)
+  const [loadingFacts, setLoadingFacts] = useState(false)
 
-  // Today in History filter
-  const [historyDateFilter, setHistoryDateFilter] = useState('December 11')
+  const loadFacts = useCallback(
+    async ({ forceRefresh = false, nextCursor = factCursor } = {}) => {
+      setLoadingFacts(true)
+      const res = await fetchDailyFacts({
+        dateKey: todayKey,
+        category: factCategory,
+        offset: nextCursor,
+        forceRefresh,
+        language,
+      })
+      setLoadingFacts(false)
+      setFactsList(res.facts)
+      setFactsHasLive(res.hasLive)
+    },
+    [todayKey, factCategory, factCursor, language]
+  )
+
+  useEffect(() => {
+    loadFacts({ forceRefresh: false, nextCursor: factCursor })
+  }, [loadFacts, factCursor])
+
+  // Daily Riddles state
+  const [riddleCursor, setRiddleCursor] = useState(0)
+  const [riddlePool, setRiddlePool] = useState(() =>
+    getLocalRiddlesForDate({ dateKey: todayKey, offset: 0 })
+  )
+  const [riddleHasLive, setRiddleHasLive] = useState(false)
+  const [loadingRiddle, setLoadingRiddle] = useState(false)
+  const [showRiddleHint, setShowRiddleHint] = useState(false)
+  const [showRiddleAnswer, setShowRiddleAnswer] = useState(false)
+
+  const loadRiddle = useCallback(
+    async ({ forceRefresh = false, nextCursor = riddleCursor } = {}) => {
+      setLoadingRiddle(true)
+      const res = await fetchDailyRiddle({
+        dateKey: todayKey,
+        offset: nextCursor,
+        forceRefresh,
+      })
+      setLoadingRiddle(false)
+      setRiddlePool(res.pool)
+      setRiddleHasLive(res.hasLive)
+    },
+    [todayKey, riddleCursor]
+  )
+
+  useEffect(() => {
+    loadRiddle({ forceRefresh: false, nextCursor: riddleCursor })
+  }, [loadRiddle, riddleCursor])
+
+  // Today in History state
+  const [historyOffset, setHistoryOffset] = useState(0)
+  const [historyEvents, setHistoryEvents] = useState(() =>
+    getLocalHistoryForDate({ dateKey: todayKey, language })
+  )
+  const [historyHasLive, setHistoryHasLive] = useState(false)
+  const [loadingHistory, setLoadingHistory] = useState(false)
+  const todayMonthDayLabel = formatMonthDayFromDateKey(todayKey, language).label
+
+  const loadHistory = useCallback(
+    async ({ forceRefresh = false, nextOffset = historyOffset } = {}) => {
+      setLoadingHistory(true)
+      const res = await fetchDailyHistory({
+        dateKey: todayKey,
+        offset: nextOffset,
+        forceRefresh,
+        language,
+      })
+      setLoadingHistory(false)
+      setHistoryEvents(res.events)
+      setHistoryHasLive(res.hasLive)
+    },
+    [todayKey, historyOffset, language]
+  )
+
+  useEffect(() => {
+    loadHistory({ forceRefresh: false, nextOffset: historyOffset })
+  }, [loadHistory, historyOffset])
 
   // Daily Quiz state
   const [quizCategory, setQuizCategory] = useState('Mixed Quiz')
   const [quizDifficulty, setQuizDifficulty] = useState('Beginner')
   const [quizCount, setQuizCount] = useState(5)
+  const [quizOffset, setQuizOffset] = useState(0)
+  const [loadingQuiz, setLoadingQuiz] = useState(false)
   const [timerEnabled, setTimerEnabled] = useState(false)
-  const [quizSession, setQuizSession] = useState(null) // { questions, index, answers, score, finished, roomId }
+  const [quizSession, setQuizSession] = useState(null) // { questions, index, answers, score, finished, roomId, hasLive }
   const [secondsLeft, setSecondsLeft] = useState(30)
 
   // Buddy Quiz room selection
@@ -108,20 +205,11 @@ export function KnowledgeHubPage() {
     return () => clearInterval(id)
   }, [quizSession, timerEnabled, secondsLeft])
 
-  const filteredNews = usingLiveNews
-    ? liveNews
-    : DEMO_NEWS_ARTICLES.filter(
-        (a) => newsCategory === 'All' || a.category === newsCategory
-      ).map((a) => localizeItem(a, language))
-
-  const filteredFacts = DAILY_FACTS_BANK.filter(
-    (f) => factCategory === 'All' || f.category === factCategory
-  ).map((f) => localizeItem(f, language))
-  const featuredFact = filteredFacts[factCursor % Math.max(1, filteredFacts.length)] || localizeItem(DAILY_FACTS_BANK[0], language)
-
-  const filteredHistory = TODAY_IN_HISTORY_EVENTS.filter(
-    (e) => historyDateFilter === 'All' || e.date === historyDateFilter
-  ).map((e) => localizeItem(e, language))
+  const filteredNews = liveNews
+  const filteredFacts = factsList.length ? factsList : DAILY_FACTS_BANK.map((f) => localizeItem(f, language))
+  const featuredFact = filteredFacts[0] || localizeItem(DAILY_FACTS_BANK[0], language)
+  const featuredRiddle = riddlePool[0] || DAILY_RIDDLES_BANK[0]
+  const filteredHistory = historyEvents
 
   const shareFact = async (fact) => {
     const text =
@@ -141,10 +229,22 @@ export function KnowledgeHubPage() {
     }
   }
 
-  const startQuiz = ({ category, difficulty, count, roomId = null }) => {
-    const questions = buildQuizQuestions({ category, difficulty, count, lang: language })
+  const startQuiz = async ({ category, difficulty, count, roomId = null, forceRefresh = false }) => {
+    setLoadingQuiz(true)
+    const nextOffset = forceRefresh ? quizOffset + 1 : quizOffset
+    if (forceRefresh) setQuizOffset(nextOffset)
+    const res = await fetchDailyQuizQuestions({
+      category,
+      difficulty,
+      count,
+      dateKey: todayKey,
+      offset: nextOffset,
+      forceRefresh,
+      language,
+    })
+    setLoadingQuiz(false)
     setQuizSession({
-      questions,
+      questions: res.questions,
       index: 0,
       answers: {},
       score: 0,
@@ -152,6 +252,7 @@ export function KnowledgeHubPage() {
       category,
       difficulty,
       roomId,
+      hasLive: res.hasLive,
     })
     setSecondsLeft(30)
   }
@@ -196,6 +297,7 @@ export function KnowledgeHubPage() {
   const subTabs = [
     { id: 'news', label: t('khTabNews', language), icon: Newspaper },
     { id: 'facts', label: t('khTabFacts', language), icon: Lightbulb },
+    { id: 'riddles', label: t('khTabRiddles', language), icon: Sparkles },
     { id: 'history', label: t('khTabHistory', language), icon: Landmark },
     { id: 'quiz', label: t('khTabQuiz', language), icon: HelpCircle },
     { id: 'buddy', label: t('khTabBuddy', language), icon: Users },
@@ -221,7 +323,7 @@ export function KnowledgeHubPage() {
           </div>
         </div>
         <span className="sticker-badge self-start sm:self-center text-xs font-extrabold px-3.5 py-1.5 rounded-full bg-[#FFFBEB] text-amber-800 border-2 border-amber-200">
-          {usingLiveNews ? `🌐 ${t('liveNewsTag', language)}` : `🌼 ${t('demoMode', language)}`}
+          {usingLiveNews ? `🌐 ${t('liveDailyTag', language)}` : `🌼 ${t('dailyCuratedTag', language)}`} • {todayKey}
         </span>
       </div>
 
@@ -272,17 +374,19 @@ export function KnowledgeHubPage() {
               ))}
             </div>
 
-            {isLiveNewsConfigured && (
-              <button
-                type="button"
-                onClick={loadLiveNews}
-                disabled={loadingNews}
-                className="cozy-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#F7F3FF] text-violet-800 border border-purple-200 text-xs font-bold cursor-pointer disabled:opacity-50"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingNews ? 'animate-spin' : ''}`} />
-                {t('refreshNews', language)}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                const next = newsOffset + 1
+                setNewsOffset(next)
+                loadLiveNews({ forceRefresh: true, nextOffset: next })
+              }}
+              disabled={loadingNews}
+              className="cozy-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#F7F3FF] text-violet-800 border border-purple-200 text-xs font-bold cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingNews ? 'animate-spin' : ''}`} />
+              {t('refreshNext', language)}
+            </button>
           </div>
 
           <div className="grid md:grid-cols-2 gap-5">
@@ -372,10 +476,11 @@ export function KnowledgeHubPage() {
           <div className="cozy-card p-6 sm:p-8 border-2 border-emerald-200 bg-gradient-to-br from-[#EEFDF5] via-[#FFFDF9] to-[#FFFBEB] space-y-4">
             <div className="flex items-center justify-between gap-2">
               <span className="sticker-badge text-xs font-extrabold px-3.5 py-1 rounded-full bg-[#D1FAE5] text-emerald-900 border border-emerald-200">
-                💡 {getLocalizedLabel(featuredFact.category, language)}
+                💡 {getLocalizedLabel(featuredFact.category, language)} •{' '}
+                {factsHasLive ? t('liveDailyTag', language) : t('dailyCuratedTag', language)}
               </span>
               <span className="text-xs font-bold text-purple-900/60">
-                {(factCursor % filteredFacts.length) + 1} / {filteredFacts.length}
+                {todayKey} • {filteredFacts.length}+ facts
               </span>
             </div>
             <h2 className="text-2xl font-extrabold text-purple-950">{featuredFact.title}</h2>
@@ -387,10 +492,15 @@ export function KnowledgeHubPage() {
             <div className="flex flex-wrap items-center gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => setFactCursor((c) => c + 1)}
-                className="cozy-btn inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 text-white font-bold text-sm cursor-pointer"
+                disabled={loadingFacts}
+                onClick={() => {
+                  const next = factCursor + 1
+                  setFactCursor(next)
+                  loadFacts({ forceRefresh: true, nextCursor: next })
+                }}
+                className="cozy-btn inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-gradient-to-r from-emerald-500 to-teal-400 text-white font-bold text-sm cursor-pointer disabled:opacity-60"
               >
-                <RefreshCw className="w-4 h-4" /> {t('nextFact', language)}
+                <RefreshCw className={`w-4 h-4 ${loadingFacts ? 'animate-spin' : ''}`} /> {t('refreshNext', language)}
               </button>
               <button
                 type="button"
@@ -458,24 +568,112 @@ export function KnowledgeHubPage() {
         </div>
       )}
 
+      {/* B2. DAILY RIDDLES */}
+      {activeSubTab === 'riddles' && (
+        <div className="space-y-6">
+          <div className="cozy-card p-6 sm:p-8 border-2 border-pink-200 bg-gradient-to-br from-[#FFF5F8] via-[#FFFDF9] to-[#F7F3FF] space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="sticker-badge text-xs font-extrabold px-3.5 py-1 rounded-full bg-pink-100 text-pink-800 border border-pink-200">
+                🧩 {featuredRiddle.category || t('dailyRiddleTitle', language)} •{' '}
+                {riddleHasLive ? t('liveDailyTag', language) : t('dailyCuratedTag', language)}
+              </span>
+              <span className="text-xs font-bold text-purple-900/60">
+                {todayKey} • {DAILY_RIDDLES_BANK.length}+ riddles
+              </span>
+            </div>
+
+            <h2 className="text-xl sm:text-2xl font-extrabold text-purple-950 leading-snug">
+              {featuredRiddle.riddle}
+            </h2>
+
+            {showRiddleHint && featuredRiddle.hint && (
+              <p className="text-xs sm:text-sm font-semibold text-amber-800 bg-[#FFFBEB] p-3 rounded-2xl border border-amber-200">
+                💡 {t('hintLabel', language)}: {featuredRiddle.hint}
+              </p>
+            )}
+
+            {showRiddleAnswer && (
+              <div className="animate-pop-in p-4 rounded-3xl bg-[#EEFDF5] border-2 border-emerald-200">
+                <p className="text-sm font-extrabold text-emerald-900">
+                  {t('answerLabel', language)} {featuredRiddle.answer}
+                </p>
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowRiddleAnswer((v) => !v)}
+                className="cozy-btn inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-gradient-to-r from-violet-500 to-pink-400 text-white font-bold text-sm cursor-pointer"
+              >
+                {showRiddleAnswer ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                {showRiddleAnswer ? t('hideAnswer', language) : t('revealAnswer', language)}
+              </button>
+              {featuredRiddle.hint && (
+                <button
+                  type="button"
+                  onClick={() => setShowRiddleHint((v) => !v)}
+                  className="cozy-btn inline-flex items-center gap-1.5 px-4 py-2.5 rounded-full bg-[#FFFBEB] text-amber-800 border-2 border-amber-200 font-bold text-sm cursor-pointer"
+                >
+                  💡 {showRiddleHint ? t('hideHint', language) : t('needHint', language)}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={loadingRiddle}
+                onClick={() => {
+                  const next = riddleCursor + 1
+                  setRiddleCursor(next)
+                  setShowRiddleHint(false)
+                  setShowRiddleAnswer(false)
+                  loadRiddle({ forceRefresh: true, nextCursor: next })
+                }}
+                className="cozy-btn inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-[#F7F3FF] text-violet-800 border-2 border-purple-200 font-bold text-sm cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-4 h-4 ${loadingRiddle ? 'animate-spin' : ''}`} /> {t('refreshNext', language)}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {riddlePool.slice(1, 7).map((item) => (
+              <div
+                key={item.id}
+                className="cozy-card p-4 border-2 border-purple-100 space-y-2 flex flex-col justify-between"
+              >
+                <div className="space-y-1.5">
+                  <span className="text-[11px] font-extrabold text-pink-600">{item.category}</span>
+                  <p className="text-sm font-extrabold text-purple-950">{item.riddle}</p>
+                </div>
+                <p className="text-xs font-bold text-emerald-700 pt-2 border-t border-purple-100">
+                  {t('answerLabel', language)} {item.answer}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* C. TODAY IN HISTORY */}
       {activeSubTab === 'history' && (
         <div className="space-y-5">
-          <div className="flex flex-wrap items-center gap-2">
-            {['December 11', 'December 10', 'All'].map((d) => (
-              <button
-                key={d}
-                type="button"
-                onClick={() => setHistoryDateFilter(d)}
-                className={`sticker-badge px-4 py-1.5 rounded-full text-xs font-bold border-2 cursor-pointer ${
-                  historyDateFilter === d
-                    ? 'bg-amber-500 text-white border-amber-500'
-                    : 'bg-[#FFFDF9] text-purple-900 border-purple-100'
-                }`}
-              >
-                {d === 'December 11' ? 'Today (December 11)' : d}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="sticker-badge px-4 py-1.5 rounded-full text-xs font-bold border-2 bg-amber-500 text-white border-amber-500">
+              📅 {todayMonthDayLabel} • {historyHasLive ? 'Wikipedia On This Day' : t('dailyCuratedTag', language)}
+            </span>
+            <button
+              type="button"
+              disabled={loadingHistory}
+              onClick={() => {
+                const next = historyOffset + 1
+                setHistoryOffset(next)
+                loadHistory({ forceRefresh: true, nextOffset: next })
+              }}
+              className="cozy-btn inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full bg-[#FFFBEB] text-amber-800 border border-amber-200 text-xs font-bold cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingHistory ? 'animate-spin' : ''}`} />
+              {t('refreshNext', language)}
+            </button>
           </div>
 
           <div className="grid md:grid-cols-2 gap-5">
@@ -580,9 +778,10 @@ export function KnowledgeHubPage() {
                   {t('enableTimerLabel', language)}
                 </label>
 
-                <div>
+                <div className="flex flex-wrap items-center gap-3">
                   <button
                     type="button"
+                    disabled={loadingQuiz}
                     onClick={() =>
                       startQuiz({
                         category: quizCategory,
@@ -590,9 +789,25 @@ export function KnowledgeHubPage() {
                         count: quizCount,
                       })
                     }
-                    className="cozy-btn px-7 py-3 rounded-full bg-gradient-to-r from-violet-500 via-purple-500 to-pink-400 text-white font-bold text-sm shadow-md shadow-pink-200/70 cursor-pointer"
+                    className="cozy-btn px-7 py-3 rounded-full bg-gradient-to-r from-violet-500 via-purple-500 to-pink-400 text-white font-bold text-sm shadow-md shadow-pink-200/70 cursor-pointer disabled:opacity-60"
                   >
-                    {t('startQuizBtn', language)}
+                    {loadingQuiz ? 'Loading Quiz...' : t('startQuizBtn', language)}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={loadingQuiz}
+                    onClick={() =>
+                      startQuiz({
+                        category: quizCategory,
+                        difficulty: quizDifficulty,
+                        count: quizCount,
+                        forceRefresh: true,
+                      })
+                    }
+                    className="cozy-btn inline-flex items-center gap-1.5 px-5 py-3 rounded-full bg-[#F7F3FF] text-violet-800 border-2 border-purple-200 font-bold text-sm cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${loadingQuiz ? 'animate-spin' : ''}`} />
+                    {t('refreshNext', language)}
                   </button>
                 </div>
               </div>

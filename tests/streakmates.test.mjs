@@ -8,7 +8,31 @@ import {
   getRoomMysteryForDate,
   getTodayKey,
 } from '../src/data/challengesData.js'
-import { buildQuizQuestions, DAILY_FACTS_BANK, DEMO_NEWS_ARTICLES } from '../src/data/knowledgeHubData.js'
+import {
+  buildQuizQuestions,
+  DAILY_FACTS_BANK,
+  DAILY_RIDDLES_BANK,
+  DEMO_NEWS_ARTICLES,
+  QUIZ_QUESTIONS_BANK,
+} from '../src/data/knowledgeHubData.js'
+import {
+  decodeHtmlEntities,
+  getLocalFactsForDate,
+  getLocalNewsForDate,
+  getLocalRiddlesForDate,
+  mapDevToArticles,
+  mapOpenTdbQuestions,
+  mapRiddleApi,
+  mapSpaceflightArticles,
+  mapUselessFact,
+  mapWikipediaOnThisDay,
+} from '../src/lib/dailyContentService.js'
+import {
+  getMsUntilNextMidnight,
+  mergeSupabaseWellnessRecords,
+  rolloverStateToDate,
+} from '../src/lib/dailyResetHelpers.js'
+import { createStepPeakDetector } from '../src/lib/stepPedometer.js'
 import {
   STREAK_MILESTONES,
   ALL_BADGES,
@@ -326,4 +350,171 @@ test('Room helpers normalize codes, build schema-aligned Supabase payloads, and 
   const schemaSql = fs.readFileSync(path.resolve(process.cwd(), 'supabase', 'schema.sql'), 'utf8')
   assert.match(schemaSql, /create or replace function public\.join_room_by_code/)
   assert.match(schemaSql, /create or replace function public\.room_exists/)
+})
+
+test('Automatic day-to-day rollover archives yesterday stats and resets daily trackers idempotently', () => {
+  const prevState = {
+    currentDateKey: '2026-12-18',
+    mysteryRevealedToday: true,
+    stepsToday: 6200,
+    waterGlasses: 7,
+    sleepScheduleFollowed: 'Yes, mostly',
+    wellnessByUser: {
+      'uuid-11111111-1111-4111-8111-111111111111': {
+        lastDateKey: '2026-12-18',
+        habits: [
+          { id: 'h1', title: 'Walk', status: 'completed', paused: false },
+          { id: 'h2', title: 'Stretch', status: 'completed', paused: true },
+        ],
+        habitWeeklyHistory: [{ day: 'Thu', completed: 1 }],
+        stepsToday: 6200,
+        stepsGoal: 7000,
+        stepHistory: [{ day: 'Thu', steps: 5000 }],
+        waterGlasses: 7,
+        waterGoal: 8,
+        waterGoalDisabled: false,
+        waterHistory: [{ day: 'Thu', glasses: 6 }],
+        sleepScheduleFollowed: 'Yes, mostly',
+        sleepSchedule: {
+          preferredBedtime: '22:30',
+          preferredWakeup: '06:30',
+          actualBedtime: '22:30',
+          actualWakeup: '06:30',
+          goalHours: 8,
+        },
+        sleepHistory: [{ day: 'Thu', hours: 7.5, followed: true }],
+      },
+    },
+  }
+
+  const { changed, nextState, archivedByUser } = rolloverStateToDate(prevState, '2026-12-19')
+  assert.equal(changed, true)
+  assert.equal(nextState.currentDateKey, '2026-12-19')
+  assert.equal(nextState.mysteryRevealedToday, false)
+
+  const uid = 'uuid-11111111-1111-4111-8111-111111111111'
+  const rolledW = nextState.wellnessByUser[uid]
+  assert.equal(rolledW.lastDateKey, '2026-12-19')
+  assert.equal(rolledW.stepsToday, 0)
+  assert.equal(rolledW.waterGlasses, 0)
+  assert.equal(rolledW.sleepScheduleFollowed, null)
+  assert.equal(rolledW.habits[0].status, 'pending')
+  assert.equal(rolledW.habits[1].paused, true)
+  assert.equal(rolledW.habits[1].status, 'completed')
+
+  // Yesterday's archived record ready for Supabase step_records, water_records, sleep_records
+  assert.equal(archivedByUser[uid].dateKey, '2026-12-18')
+  assert.equal(archivedByUser[uid].steps, 6200)
+  assert.equal(archivedByUser[uid].waterGlasses, 7)
+  assert.equal(archivedByUser[uid].sleepHours, 8)
+
+  // Step & water history retained yesterday and initialized today at 0
+  assert.equal(rolledW.stepHistory.some((s) => s.dateKey === '2026-12-18' && s.steps === 6200), true)
+  assert.equal(rolledW.stepHistory.some((s) => s.dateKey === '2026-12-19' && s.steps === 0), true)
+  assert.equal(rolledW.waterHistory.some((w) => w.dateKey === '2026-12-18' && w.glasses === 7), true)
+  assert.equal(rolledW.sleepHistory.some((s) => s.dateKey === '2026-12-18' && s.hours === 8), true)
+
+  // Idempotent on same day
+  const repeat = rolloverStateToDate(nextState, '2026-12-19')
+  assert.equal(repeat.changed, false)
+
+  // Midnight ms calculation
+  const almostMidnight = new Date(2026, 11, 19, 23, 59, 50, 0)
+  assert.equal(getMsUntilNextMidnight(almostMidnight), 12000)
+
+  // Merging Supabase wellness records hydrates today's counts
+  const merged = mergeSupabaseWellnessRecords({
+    currentWellness: rolledW,
+    stepRows: [{ record_date: '2026-12-19', steps: 1450, goal: 7500 }],
+    waterRows: [{ record_date: '2026-12-19', glasses: 3, goal: 8, goal_disabled: false }],
+    sleepRows: [{ record_date: '2026-12-19', estimated_hours: 7.5, followed_schedule: 'Yes, mostly' }],
+    todayKey: '2026-12-19',
+  })
+  assert.equal(merged.stepsToday, 1450)
+  assert.equal(merged.stepsGoal, 7500)
+  assert.equal(merged.waterGlasses, 3)
+  assert.equal(merged.sleepScheduleFollowed, 'Yes, mostly')
+})
+
+test('Step peak detector counts walking peaks accurately and ignores flat noise', () => {
+  const detector = createStepPeakDetector({ minStepIntervalMs: 320, peakThreshold: 1.45, valleyThreshold: 0.45 })
+
+  // Steady gravity baseline
+  for (let i = 0; i < 15; i += 1) {
+    assert.equal(detector.processSample(9.81, 1000 + i * 50), false)
+  }
+  assert.equal(detector.getStepCount(), 0)
+
+  // Simulate 3 walking strides separated by 500ms with return to valley
+  const strides = [1000, 1500, 2000]
+  strides.forEach((t0) => {
+    detector.processSample(12.8, t0 + 100)
+    detector.processSample(13.2, t0 + 150)
+    detector.processSample(12.9, t0 + 200)
+    detector.processSample(9.6, t0 + 300)
+    detector.processSample(9.5, t0 + 350)
+    detector.processSample(9.7, t0 + 400)
+  })
+  assert.equal(detector.getStepCount(), 3)
+
+  // Rapid spike inside refractory period (< 320ms) should not double-count
+  detector.processSample(13.5, 2200)
+  assert.equal(detector.getStepCount(), 3)
+})
+
+test('60+ local pools rotate deterministically by YYYY-MM-DD and CORS API mappers decode cleanly', () => {
+  assert.ok(DAILY_FACTS_BANK.length >= 60, `Expected >=60 facts, got ${DAILY_FACTS_BANK.length}`)
+  assert.ok(DAILY_RIDDLES_BANK.length >= 60, `Expected >=60 riddles, got ${DAILY_RIDDLES_BANK.length}`)
+  assert.ok(QUIZ_QUESTIONS_BANK.length >= 60, `Expected >=60 quiz questions, got ${QUIZ_QUESTIONS_BANK.length}`)
+
+  const factsDayA = getLocalFactsForDate({ dateKey: '2026-12-19' })
+  const factsDayB = getLocalFactsForDate({ dateKey: '2026-12-20' })
+  assert.notEqual(factsDayA[0].id, factsDayB[0].id)
+  assert.equal(factsDayA[0].id, getLocalFactsForDate({ dateKey: '2026-12-19' })[0].id)
+
+  const riddlesDayA = getLocalRiddlesForDate({ dateKey: '2026-12-19' })
+  const riddlesDayB = getLocalRiddlesForDate({ dateKey: '2026-12-20' })
+  assert.notEqual(riddlesDayA[0].id, riddlesDayB[0].id)
+
+  const newsDayA = getLocalNewsForDate({ dateKey: '2026-12-19' })
+  const newsDayB = getLocalNewsForDate({ dateKey: '2026-12-20' })
+  assert.notEqual(newsDayA[0].id, newsDayB[0].id)
+
+  const quizDayA = buildQuizQuestions({ dateKey: '2026-12-19', count: 5 })
+  const quizDayB = buildQuizQuestions({ dateKey: '2026-12-20', count: 5 })
+  assert.equal(quizDayA.length, 5)
+  assert.notDeepEqual(
+    quizDayA.map((q) => q.id),
+    quizDayB.map((q) => q.id)
+  )
+
+  // HTML entity decoding & CORS API mappers
+  assert.equal(decodeHtmlEntities('What&#039;s &quot;A &amp; B&quot;?'), 'What\'s "A & B"?')
+
+  const otdb = mapOpenTdbQuestions(
+    [
+      {
+        category: 'Science &amp; Nature',
+        difficulty: 'easy',
+        question: 'Which planet is closest to the Sun?',
+        correct_answer: 'Mercury',
+        incorrect_answers: ['Venus', 'Mars', 'Earth'],
+      },
+    ],
+    '2026-12-19'
+  )
+  assert.equal(otdb.length, 1)
+  assert.equal(otdb[0].category, 'Science & Nature')
+  assert.equal(otdb[0].options[otdb[0].correctIndex], 'Mercury')
+
+  const sf = mapSpaceflightArticles([{ id: 1, title: 'Lunar Relay Test', summary: 'Orbit', news_site: 'NASA' }], '2026-12-19')
+  assert.equal(sf[0].source, 'NASA')
+  const dev = mapDevToArticles([{ id: 2, title: 'Local AI Voice', tag_list: ['ai'], user: { name: 'Ada' } }], '2026-12-19')
+  assert.equal(dev[0].category, 'Artificial Intelligence')
+  const wiki = mapWikipediaOnThisDay([{ year: 1969, text: 'Historic step', pages: [{ title: 'Apollo' }] }], '2026-12-19', 'December 19')
+  assert.equal(wiki[0].date, 'December 19')
+  const uf = mapUselessFact({ id: 'u1', text: 'Honey never spoils.' }, '2026-12-19')
+  assert.equal(uf.isLive, true)
+  const rid = mapRiddleApi({ riddle: 'What has keys?', answer: 'A piano' }, '2026-12-19')
+  assert.equal(rid.answer, 'A piano')
 })
