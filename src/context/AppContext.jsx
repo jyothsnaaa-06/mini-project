@@ -238,6 +238,7 @@ function buildInitialState() {
     savedFactIds: ['fact-1'],
     factIndex: 0,
     mysteryRevealedToday: false,
+    roomSharedItems: [],
     // Phase 2: Shared room challenges, custom challenges & Mystery Challenge
     roomCompletions: [
       {
@@ -736,12 +737,26 @@ export function AppProvider({ children }) {
       .filter(Boolean)
 
     const today = getLocalDateKey()
+    const weekKey = `week-${today.slice(0, 7)}`
     let loadedAnswers = []
     let loadedReactions = []
+    let loadedCompletions = []
+    let loadedSharedItems = []
     if (roomIds.length > 0) {
-      const [ansRes, reactRes] = await Promise.all([
+      const [ansRes, reactRes, compRes, sharedRes] = await Promise.all([
         supabase.from('room_question_answers').select('*').in('room_id', roomIds).eq('date', today),
         supabase.from('room_reactions').select('*').in('room_id', roomIds).eq('reaction_date', today),
+        supabase
+          .from('challenge_completions')
+          .select('*')
+          .in('room_id', roomIds)
+          .in('date_key', [today, weekKey]),
+        supabase
+          .from('room_shared_items')
+          .select('*')
+          .in('room_id', roomIds)
+          .order('created_at', { ascending: false })
+          .limit(80),
       ])
       if (Array.isArray(ansRes?.data)) {
         loadedAnswers = ansRes.data.map((a) => ({
@@ -749,9 +764,12 @@ export function AppProvider({ children }) {
           roomId: a.room_id,
           userId: a.user_id,
           questionId: a.question_id,
+          questionType: a.question_type || 'mcq',
           date: a.date,
           selectedOption: a.selected_option,
           selectedIndex: a.selected_index,
+          answerText: a.answer_text ?? a.selected_option ?? '',
+          isCorrect: typeof a.is_correct === 'boolean' ? a.is_correct : undefined,
         }))
       }
       if (Array.isArray(reactRes?.data)) {
@@ -770,6 +788,32 @@ export function AppProvider({ children }) {
           }
         })
       }
+      if (Array.isArray(compRes?.data)) {
+        loadedCompletions = compRes.data.map((c) => ({
+          id: c.id,
+          roomId: c.room_id,
+          userId: c.user_id,
+          challengeId: String(c.challenge_id),
+          dateKey: c.date_key || today,
+          status: c.status || 'completed',
+          responseText: c.response_text || '',
+          points: Number(c.points_awarded) || 0,
+        }))
+      }
+      if (Array.isArray(sharedRes?.data)) {
+        loadedSharedItems = sharedRes.data.map((s) => ({
+          id: s.id,
+          roomId: s.room_id,
+          sharedBy: s.shared_by,
+          sharerName: s.sharer_name || memberProfiles.find((p) => p.id === s.shared_by)?.name || 'Mate',
+          category: s.category,
+          title: s.title,
+          content: s.content,
+          note: s.note || '',
+          metadata: s.metadata || {},
+          createdAt: s.created_at,
+        }))
+      }
     }
 
     setState((prev) => {
@@ -783,6 +827,31 @@ export function AppProvider({ children }) {
       const localOnlyReactions = (prev.roomReactions || []).filter(
         (r) => !supabaseIds.has(r.roomId)
       )
+      const localOnlyCompletions = (prev.roomCompletions || []).filter(
+        (c) => !supabaseIds.has(c.roomId)
+      )
+      const localOnlyShared = (prev.roomSharedItems || []).filter(
+        (s) => !supabaseIds.has(s.roomId)
+      )
+      const syncedMysteryFromAnswers = loadedAnswers
+        .filter((a) => String(a.questionId || '').startsWith('mystery-'))
+        .map((a) => ({
+          id: `mys-sync-${a.roomId}-${a.userId}-${a.date}`,
+          roomId: a.roomId,
+          userId: a.userId,
+          mysteryId: a.questionId,
+          dateKey: a.date,
+          selectedIndex: a.selectedIndex,
+          isCorrect: Boolean(a.isCorrect),
+          pointsAwarded: 20,
+          teamBonusAwarded: false,
+        }))
+      const existingMystery = (prev.mysteryParticipations || []).filter(
+        (p) =>
+          !syncedMysteryFromAnswers.some(
+            (s) => s.roomId === p.roomId && s.userId === p.userId && s.dateKey === p.dateKey
+          )
+      )
       return {
         ...prev,
         rooms: [...mappedRooms, ...demoOrExtraRooms],
@@ -790,6 +859,9 @@ export function AppProvider({ children }) {
         roomMemberTitles: { ...(prev.roomMemberTitles || {}), ...memberTitles },
         roomQuestionAnswers: [...loadedAnswers, ...localOnlyAnswers],
         roomReactions: [...loadedReactions, ...localOnlyReactions],
+        roomCompletions: [...loadedCompletions, ...localOnlyCompletions],
+        roomSharedItems: [...loadedSharedItems, ...localOnlyShared],
+        mysteryParticipations: [...existingMystery, ...syncedMysteryFromAnswers],
       }
     })
   }, [syncRoomMembersFromSupabase])
@@ -1839,6 +1911,8 @@ export function AppProvider({ children }) {
     isWeekly = false,
     selectedOption = null,
     selectedIndex = null,
+    questionType = 'mcq',
+    isCorrect = undefined,
   }) => {
     if (!currentUser) return
     const room = state.rooms.find((r) => r.id === roomId)
@@ -1858,6 +1932,9 @@ export function AppProvider({ children }) {
         questionId: challengeId,
         selectedOption: answerValue,
         selectedIndex,
+        questionType,
+        answerText: responseText.trim() || String(answerValue),
+        isCorrect,
       })
     }
 
@@ -1946,6 +2023,29 @@ export function AppProvider({ children }) {
       }
     })
 
+    if (
+      isSupabaseConfigured &&
+      supabase &&
+      !stateRef.current.isDemoMode &&
+      isValidUuid(currentUser.id) &&
+      isValidUuid(roomId)
+    ) {
+      Promise.resolve(
+        supabase.from('challenge_completions').upsert(
+          {
+            room_id: roomId,
+            user_id: currentUser.id,
+            challenge_id: String(challengeId),
+            date_key: periodKey,
+            status: 'completed',
+            response_text: responseText.trim(),
+            points_awarded: points,
+          },
+          { onConflict: 'room_id,user_id,challenge_id,date_key' }
+        )
+      ).catch(() => {})
+    }
+
     addToast(`Awesome! Completed shared challenge (+${points} pts for you & ${room.name}).`, 'success')
   }
 
@@ -1979,6 +2079,28 @@ export function AppProvider({ children }) {
         ],
       }
     })
+    if (
+      isSupabaseConfigured &&
+      supabase &&
+      !stateRef.current.isDemoMode &&
+      isValidUuid(currentUser.id) &&
+      isValidUuid(roomId)
+    ) {
+      Promise.resolve(
+        supabase.from('challenge_completions').upsert(
+          {
+            room_id: roomId,
+            user_id: currentUser.id,
+            challenge_id: String(challengeId),
+            date_key: periodKey,
+            status: 'skipped',
+            response_text: '',
+            points_awarded: 0,
+          },
+          { onConflict: 'room_id,user_id,challenge_id,date_key' }
+        )
+      ).catch(() => {})
+    }
     addToast('Skipped gently for today — no penalties!', 'info')
   }
 
@@ -2055,6 +2177,9 @@ export function AppProvider({ children }) {
         questionId: mysteryId,
         selectedOption,
         selectedIndex,
+        questionType: 'mystery',
+        answerText: selectedOption,
+        isCorrect,
       })
     }
 
@@ -2779,13 +2904,22 @@ export function AppProvider({ children }) {
   )
 
   const submitRoomQuestionAnswer = useCallback(
-    ({ roomId, questionId, selectedOption, selectedIndex = null }) => {
+    ({
+      roomId,
+      questionId,
+      selectedOption,
+      selectedIndex = null,
+      questionType = 'mcq',
+      answerText = null,
+      isCorrect = undefined,
+    }) => {
       const uid = stateRef.current.currentUserId
       if (!uid || !roomId || !questionId || selectedOption === undefined || selectedOption === null) {
         return
       }
       const today = getLocalDateKey()
       const cleanOption = String(selectedOption)
+      const cleanAnswerText = answerText !== null && answerText !== undefined ? String(answerText) : cleanOption
 
       setState((prev) => {
         const filtered = (prev.roomQuestionAnswers || []).filter(
@@ -2806,9 +2940,12 @@ export function AppProvider({ children }) {
               roomId,
               userId: uid,
               questionId,
+              questionType,
               date: today,
               selectedOption: cleanOption,
               selectedIndex,
+              answerText: cleanAnswerText,
+              isCorrect,
             },
           ],
         }
@@ -2829,14 +2966,95 @@ export function AppProvider({ children }) {
                 room_id: roomId,
                 user_id: uid,
                 question_id: questionId,
+                question_type: questionType || 'mcq',
                 date: today,
                 selected_option: cleanOption,
                 selected_index: typeof selectedIndex === 'number' ? selectedIndex : null,
+                answer_text: cleanAnswerText,
+                is_correct: typeof isCorrect === 'boolean' ? isCorrect : null,
               },
               { onConflict: 'room_id,user_id,question_id,date' }
             )
         ).catch(() => {})
       }
+    },
+    []
+  )
+
+  const shareKnowledgeItemToRooms = useCallback(
+    async ({ roomIds = [], category = 'did_you_know', title = '', content = '', note = '', metadata = {} }) => {
+      const sender =
+        stateRef.current.users.find((u) => u.id === stateRef.current.currentUserId) || null
+      if (!sender || !Array.isArray(roomIds) || roomIds.length === 0 || !title || !content) {
+        return { ok: false, error: 'Please select at least one room.' }
+      }
+
+      const cleanNote = String(note || '').trim()
+      const nowIso = new Date().toISOString()
+      const localEntries = roomIds.map((rid) => ({
+        id: `shared-${Date.now()}-${Math.random().toString(36).slice(2, 6)}-${rid.slice(0, 6)}`,
+        roomId: rid,
+        sharedBy: sender.id,
+        sharerName: sender.name || 'Mate',
+        category,
+        title,
+        content,
+        note: cleanNote,
+        metadata: metadata || {},
+        createdAt: nowIso,
+      }))
+
+      setState((prev) => ({
+        ...prev,
+        roomSharedItems: [...localEntries, ...(prev.roomSharedItems || [])].slice(0, 120),
+      }))
+
+      const supabaseRoomIds = roomIds.filter((rid) => isValidUuid(rid))
+      if (
+        isSupabaseConfigured &&
+        supabase &&
+        !stateRef.current.isDemoMode &&
+        isValidUuid(sender.id) &&
+        supabaseRoomIds.length > 0
+      ) {
+        const rows = supabaseRoomIds.map((rid) => ({
+          room_id: rid,
+          shared_by: sender.id,
+          sharer_name: sender.name || 'Mate',
+          category,
+          title,
+          content,
+          note: cleanNote || null,
+          metadata: metadata || {},
+        }))
+        const { data, error } = await supabase.from('room_shared_items').insert(rows).select()
+        if (!error && Array.isArray(data) && data.length > 0) {
+          setState((prev) => {
+            const localIds = new Set(localEntries.map((e) => e.id))
+            const mapped = data.map((s) => ({
+              id: s.id,
+              roomId: s.room_id,
+              sharedBy: s.shared_by,
+              sharerName: s.sharer_name || sender.name || 'Mate',
+              category: s.category,
+              title: s.title,
+              content: s.content,
+              note: s.note || '',
+              metadata: s.metadata || {},
+              createdAt: s.created_at,
+            }))
+            return {
+              ...prev,
+              roomSharedItems: [
+                ...mapped,
+                ...(prev.roomSharedItems || []).filter((item) => !localIds.has(item.id)),
+              ].slice(0, 120),
+            }
+          })
+        }
+      }
+
+      return { ok: true, count: roomIds.length }
     },
     []
   )
@@ -3055,11 +3273,103 @@ export function AppProvider({ children }) {
                   roomId: row.room_id,
                   userId: row.user_id,
                   questionId: row.question_id,
+                  questionType: row.question_type || 'mcq',
                   date: row.date,
                   selectedOption: row.selected_option,
                   selectedIndex: row.selected_index,
+                  answerText: row.answer_text ?? row.selected_option ?? '',
+                  isCorrect: typeof row.is_correct === 'boolean' ? row.is_correct : undefined,
                 },
               ],
+              mysteryParticipations:
+                String(row.question_id || '').startsWith('mystery-') &&
+                !prev.mysteryParticipations.some(
+                  (p) => p.roomId === row.room_id && p.userId === row.user_id && p.dateKey === row.date
+                )
+                  ? [
+                      ...prev.mysteryParticipations,
+                      {
+                        id: `mys-rt-${row.id}`,
+                        roomId: row.room_id,
+                        userId: row.user_id,
+                        mysteryId: row.question_id,
+                        dateKey: row.date,
+                        selectedIndex: row.selected_index,
+                        isCorrect: Boolean(row.is_correct),
+                        pointsAwarded: 20,
+                        teamBonusAwarded: false,
+                      },
+                    ]
+                  : prev.mysteryParticipations,
+            }
+          })
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'challenge_completions' },
+        (payload) => {
+          const row = payload.new
+          if (!row?.room_id) return
+          const isMyRoom = stateRef.current.rooms.some((r) => r.id === row.room_id)
+          if (!isMyRoom) return
+          const dateKey = row.date_key || getLocalDateKey()
+          setState((prev) => {
+            const filtered = (prev.roomCompletions || []).filter(
+              (c) =>
+                !(
+                  c.roomId === row.room_id &&
+                  c.userId === row.user_id &&
+                  String(c.challengeId) === String(row.challenge_id) &&
+                  c.dateKey === dateKey
+                )
+            )
+            return {
+              ...prev,
+              roomCompletions: [
+                ...filtered,
+                {
+                  id: row.id,
+                  roomId: row.room_id,
+                  userId: row.user_id,
+                  challengeId: String(row.challenge_id),
+                  dateKey,
+                  status: row.status || 'completed',
+                  responseText: row.response_text || '',
+                  points: Number(row.points_awarded) || 0,
+                },
+              ],
+            }
+          })
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'room_shared_items' },
+        (payload) => {
+          const row = payload.new
+          if (!row?.room_id) return
+          const isMyRoom = stateRef.current.rooms.some((r) => r.id === row.room_id)
+          if (!isMyRoom) return
+          setState((prev) => {
+            if ((prev.roomSharedItems || []).some((item) => item.id === row.id)) return prev
+            return {
+              ...prev,
+              roomSharedItems: [
+                {
+                  id: row.id,
+                  roomId: row.room_id,
+                  sharedBy: row.shared_by,
+                  sharerName: row.sharer_name || 'Mate',
+                  category: row.category,
+                  title: row.title,
+                  content: row.content,
+                  note: row.note || '',
+                  metadata: row.metadata || {},
+                  createdAt: row.created_at,
+                },
+                ...(prev.roomSharedItems || []),
+              ].slice(0, 120),
             }
           })
         }
@@ -3405,6 +3715,7 @@ export function AppProvider({ children }) {
         revealRoomMystery,
         participateRoomMystery,
         submitRoomQuestionAnswer,
+        shareKnowledgeItemToRooms,
         sendRoomReaction,
         dismissRoomAnnouncement,
         getRoomProgress,

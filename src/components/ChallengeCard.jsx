@@ -84,6 +84,9 @@ export function ChallengeCard({
       responseText: challenge.options[idx],
       selectedOption: challenge.options[idx],
       selectedIndex: idx,
+      questionType: challenge.interaction || 'mcq',
+      isCorrect:
+        typeof challenge.correctIndex === 'number' ? idx === challenge.correctIndex : undefined,
       points: challenge.points,
     })
   }
@@ -93,12 +96,14 @@ export function ChallengeCard({
     if (isCompleted || roomPaused) return
     const normalized = guessText.trim().toLowerCase()
     const matched = (challenge.acceptedKeywords || []).some((kw) => normalized.includes(kw))
-    const finalAnswer = matched ? guessText.trim() : challenge.answerDisplay
+    const finalAnswer = guessText.trim() || challenge.answerDisplay || 'Answered'
     setRevealedAnswer(true)
     onComplete({
       challengeId: challenge.id,
       responseText: finalAnswer,
       selectedOption: finalAnswer,
+      questionType: 'riddle',
+      isCorrect: matched,
       points: challenge.points,
     })
   }
@@ -111,6 +116,7 @@ export function ChallengeCard({
       challengeId: challenge.id,
       responseText: note,
       selectedOption: note,
+      questionType: challenge.interaction || 'reflect',
       points: challenge.points,
     })
   }
@@ -296,6 +302,7 @@ export function ChallengeCard({
                   challengeId: challenge.id,
                   responseText: challenge.actionLabel || 'Completed!',
                   selectedOption: challenge.actionLabel || 'Completed!',
+                  questionType: 'checkin',
                   points: challenge.points,
                 })
               }
@@ -349,6 +356,7 @@ export function ChallengeCard({
           correctIndex={challenge.correctIndex}
           forceUnlocked={isCompleted}
           textResponses={completedUsers}
+          language={language}
         />
       ) : null}
 

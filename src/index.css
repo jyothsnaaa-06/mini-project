@@ -34,11 +34,13 @@
     font-family: var(--font-sans);
     background-color: var(--sm-bg);
     color: var(--sm-text);
+    line-height: 1.65;
     transition: background-color 220ms ease, color 220ms ease;
   }
 
   h1, h2, h3, h4, button {
     font-family: var(--font-display);
+    line-height: 1.45;
   }
 }
 

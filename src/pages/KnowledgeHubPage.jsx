@@ -17,6 +17,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Send,
 } from 'lucide-react'
 import { useApp } from '../context/AppContext'
 import {
@@ -44,6 +45,7 @@ import {
 } from '../lib/dailyContentService'
 import { AvatarBadge } from '../components/AvatarBadge'
 import { GreetingBuddyMascot } from '../components/CuteMascots'
+import { ShareToRoomModal } from '../components/ShareToRoomModal'
 
 export function KnowledgeHubPage() {
   const {
@@ -56,8 +58,11 @@ export function KnowledgeHubPage() {
     toggleSaveFact,
     markNewsExplored,
     recordQuizAttempt,
+    shareKnowledgeItemToRooms,
     addToast,
   } = useApp()
+
+  const [shareItem, setShareItem] = useState(null)
 
   const [activeSubTab, setActiveSubTab] = useState('news') // 'news' | 'facts' | 'riddles' | 'history' | 'quiz' | 'buddy' | 'learning'
 
@@ -125,7 +130,7 @@ export function KnowledgeHubPage() {
   // Daily Riddles state
   const [riddleCursor, setRiddleCursor] = useState(0)
   const [riddlePool, setRiddlePool] = useState(() =>
-    getLocalRiddlesForDate({ dateKey: todayKey, offset: 0 })
+    getLocalRiddlesForDate({ dateKey: todayKey, offset: 0, language })
   )
   const [riddleHasLive, setRiddleHasLive] = useState(false)
   const [loadingRiddle, setLoadingRiddle] = useState(false)
@@ -139,12 +144,13 @@ export function KnowledgeHubPage() {
         dateKey: todayKey,
         offset: nextCursor,
         forceRefresh,
+        language,
       })
       setLoadingRiddle(false)
       setRiddlePool(res.pool)
       setRiddleHasLive(res.hasLive)
     },
-    [todayKey, riddleCursor]
+    [todayKey, riddleCursor, language]
   )
 
   useEffect(() => {
@@ -421,7 +427,21 @@ export function KnowledgeHubPage() {
                     <span className="text-[11px] font-semibold text-purple-900/60">
                       {article.source} • {article.date}
                     </span>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setShareItem({
+                            category: 'news',
+                            title: article.headline,
+                            content: article.summary,
+                            metadata: { source: article.source, readUrl: article.readUrl },
+                          })
+                        }
+                        className="cozy-btn inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-[#FFF5F8] text-pink-700 text-xs font-bold border border-pink-200 cursor-pointer"
+                      >
+                        <Send className="w-3 h-3" /> {t('shareToRoomBtn', language)}
+                      </button>
                       <button
                         type="button"
                         onClick={() => setSelectedArticle(article)}
@@ -521,6 +541,20 @@ export function KnowledgeHubPage() {
               >
                 <Share2 className="w-4 h-4" /> {t('shareFactBtn', language)}
               </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setShareItem({
+                    category: 'did_you_know',
+                    title: featuredFact.title,
+                    content: featuredFact.explanation,
+                    metadata: { factCategory: featuredFact.category, source: featuredFact.source },
+                  })
+                }
+                className="cozy-btn inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-gradient-to-r from-violet-500 to-pink-400 text-white font-bold text-sm shadow-sm cursor-pointer"
+              >
+                <Send className="w-4 h-4" /> {t('shareToRoomBtn', language)}
+              </button>
             </div>
           </div>
 
@@ -544,7 +578,7 @@ export function KnowledgeHubPage() {
                         {fact.explanation}
                       </p>
                     </div>
-                    <div className="flex items-center justify-between pt-2 border-t border-purple-100">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-purple-100">
                       <button
                         type="button"
                         onClick={() => toggleSaveFact(fact.id)}
@@ -552,13 +586,29 @@ export function KnowledgeHubPage() {
                       >
                         {saved ? `♥ ${t('saved', language)}` : `♡ ${t('saveFact', language)}`}
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => shareFact(fact)}
-                        className="text-xs font-bold text-violet-700 hover:underline cursor-pointer"
-                      >
-                        {t('shareFactBtn', language)}
-                      </button>
+                      <div className="flex items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => shareFact(fact)}
+                          className="text-xs font-bold text-violet-700 hover:underline cursor-pointer"
+                        >
+                          {t('shareFactBtn', language)}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setShareItem({
+                              category: 'did_you_know',
+                              title: fact.title,
+                              content: fact.explanation,
+                              metadata: { factCategory: fact.category, source: fact.source },
+                            })
+                          }
+                          className="inline-flex items-center gap-1 text-xs font-extrabold px-2.5 py-1 rounded-full bg-[#F7F3FF] text-violet-800 border border-purple-200 hover:bg-purple-100 cursor-pointer"
+                        >
+                          <Send className="w-3 h-3" /> {t('shareToRoomBtn', language)}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )
@@ -632,6 +682,20 @@ export function KnowledgeHubPage() {
               >
                 <RefreshCw className={`w-4 h-4 ${loadingRiddle ? 'animate-spin' : ''}`} /> {t('refreshNext', language)}
               </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setShareItem({
+                    category: 'riddle',
+                    title: featuredRiddle.category || t('dailyRiddleTitle', language),
+                    content: featuredRiddle.riddle,
+                    metadata: { answer: featuredRiddle.answer, hint: featuredRiddle.hint },
+                  })
+                }
+                className="cozy-btn inline-flex items-center gap-1.5 px-5 py-2.5 rounded-full bg-[#FFF5F8] text-pink-700 border-2 border-pink-200 font-bold text-sm cursor-pointer"
+              >
+                <Send className="w-4 h-4" /> {t('shareToRoomBtn', language)}
+              </button>
             </div>
           </div>
 
@@ -645,9 +709,25 @@ export function KnowledgeHubPage() {
                   <span className="text-[11px] font-extrabold text-pink-600">{item.category}</span>
                   <p className="text-sm font-extrabold text-purple-950">{item.riddle}</p>
                 </div>
-                <p className="text-xs font-bold text-emerald-700 pt-2 border-t border-purple-100">
-                  {t('answerLabel', language)} {item.answer}
-                </p>
+                <div className="flex items-center justify-between gap-2 pt-2 border-t border-purple-100">
+                  <p className="text-xs font-bold text-emerald-700">
+                    {t('answerLabel', language)} {item.answer}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setShareItem({
+                        category: 'riddle',
+                        title: item.category || t('dailyRiddleTitle', language),
+                        content: item.riddle,
+                        metadata: { answer: item.answer, hint: item.hint },
+                      })
+                    }
+                    className="inline-flex items-center gap-1 text-[11px] font-extrabold px-2.5 py-1 rounded-full bg-[#F7F3FF] text-violet-800 border border-purple-200 hover:bg-purple-100 cursor-pointer shrink-0"
+                  >
+                    <Send className="w-3 h-3" /> {t('shareToRoomBtn', language)}
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -1201,6 +1281,16 @@ export function KnowledgeHubPage() {
           </div>
         </div>
       )}
+
+      <ShareToRoomModal
+        open={Boolean(shareItem)}
+        onClose={() => setShareItem(null)}
+        item={shareItem}
+        rooms={userRooms}
+        language={language}
+        onShare={shareKnowledgeItemToRooms}
+        onToast={addToast}
+      />
     </div>
   )
 }

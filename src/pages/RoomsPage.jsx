@@ -24,6 +24,7 @@ import {
   HeartHandshake,
   Crown,
   Palette,
+  Lightbulb,
 } from 'lucide-react'
 import { useApp } from '../context/AppContext'
 import { CHALLENGE_CATEGORIES, ROOM_TYPES } from '../data/demoData'
@@ -77,6 +78,7 @@ export function RoomsPage({ initialRoomId = null, resetSignal = 0 }) {
   const [activeRoomId, setActiveRoomId] = useState(initialRoomId || null)
   const [roomTab, setRoomTab] = useState('challenges') // 'challenges' | 'mystery' | 'weekly' | 'progress'
   const [categoryFilter, setCategoryFilter] = useState('all')
+  const [revealedSharedRiddles, setRevealedSharedRiddles] = useState({})
   const [joinCode, setJoinCode] = useState('')
   const [joinError, setJoinError] = useState('')
 
@@ -274,6 +276,9 @@ export function RoomsPage({ initialRoomId = null, resetSignal = 0 }) {
 
   const roomAnnouncements = activeRoom
     ? (state.roomTitleAnnouncements || []).filter((a) => a.roomId === activeRoom.id)
+    : []
+  const roomSharedFeed = activeRoom
+    ? (state.roomSharedItems || []).filter((item) => item.roomId === activeRoom.id)
     : []
 
   const todayReactionsInRoom = activeRoom
@@ -933,6 +938,145 @@ export function RoomsPage({ initialRoomId = null, resetSignal = 0 }) {
               </div>
             </section>
           )}
+
+          {/* Shared by Mates — Knowledge Feed */}
+          <section className="cozy-card p-5 border-2 border-purple-200/80 bg-gradient-to-br from-[#FFFDF9] via-[#F7F3FF]/60 to-[#FFF5F8]/60 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Lightbulb className="w-5 h-5 text-amber-500" />
+                <div>
+                  <h2 className="text-base font-extrabold text-purple-950 leading-relaxed">
+                    {t('sharedByMatesTitle', language)}
+                  </h2>
+                  <p className="text-xs text-purple-900/70 font-medium leading-relaxed">
+                    {t('sharedByMatesSub', language)}
+                  </p>
+                </div>
+              </div>
+              <span className="sticker-badge text-xs font-extrabold px-3 py-1 rounded-full bg-[#F7F3FF] text-violet-800 border border-purple-200">
+                {roomSharedFeed.length} {t('sharedItemsCount', language)}
+              </span>
+            </div>
+
+            {roomSharedFeed.length === 0 ? (
+              <div className="p-4 rounded-2xl bg-[#FAF7F2] border border-purple-100 text-xs font-semibold text-purple-900/70 leading-relaxed">
+                {t('noSharedItemsYet', language)}
+              </div>
+            ) : (
+              <div className="grid md:grid-cols-2 gap-3">
+                {roomSharedFeed.slice(0, 6).map((item) => {
+                  const sharer = allRoomUsers.find((u) => u.id === item.sharedBy)
+                  const sharerDisplay = sharer?.name || item.sharerName || 'Mate'
+                  const catLabel =
+                    item.category === 'news'
+                      ? t('khTabNews', language)
+                      : item.category === 'riddle'
+                        ? t('dailyRiddleTitle', language)
+                        : t('khTabFacts', language)
+                  const itemReactions = todayReactionsInRoom.filter(
+                    (r) => r.targetType === 'shared_item' && r.targetId === item.id
+                  )
+                  const quickEmojis = ['❤️', '🤯', '💡']
+                  const isRiddleOpen = Boolean(revealedSharedRiddles[item.id])
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="p-4 rounded-3xl bg-[#FFFDF9] border-2 border-purple-100 space-y-2.5 flex flex-col justify-between"
+                    >
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <AvatarBadge
+                              avatarId={sharer?.avatarId || 'av-lotus'}
+                              size="sm"
+                              name={sharerDisplay}
+                            />
+                            <span className="text-xs font-extrabold text-purple-950 truncate">
+                              {sharerDisplay.split(' ')[0]}
+                            </span>
+                          </div>
+                          <span className="sticker-badge text-[10px] font-extrabold px-2.5 py-0.5 rounded-full bg-[#FFF5F8] text-pink-700 border border-pink-200 shrink-0">
+                            {catLabel}
+                          </span>
+                        </div>
+
+                        <h3 className="text-sm font-extrabold text-purple-950 leading-relaxed">
+                          {item.title}
+                        </h3>
+                        <p className="text-xs text-purple-900/80 font-medium leading-relaxed">
+                          {item.content}
+                        </p>
+
+                        {item.note && (
+                          <p className="text-xs font-semibold text-violet-900 bg-[#F7F3FF] px-3 py-2 rounded-2xl border border-purple-100 leading-relaxed">
+                            💬 &ldquo;{item.note}&rdquo;
+                          </p>
+                        )}
+
+                        {item.metadata?.answer && (
+                          <div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRevealedSharedRiddles((prev) => ({
+                                  ...prev,
+                                  [item.id]: !prev[item.id],
+                                }))
+                              }
+                              className="text-[11px] font-extrabold text-emerald-700 hover:underline cursor-pointer"
+                            >
+                              {isRiddleOpen
+                                ? `${t('answerLabel', language)} ${item.metadata.answer}`
+                                : t('revealAnswer', language)}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-purple-100/80">
+                        <div className="flex items-center gap-1.5">
+                          {quickEmojis.map((emoji) => {
+                            const count = itemReactions.filter((r) => r.emoji === emoji).length
+                            const mine = itemReactions.some(
+                              (r) => r.emoji === emoji && r.senderId === currentUser.id
+                            )
+                            return (
+                              <button
+                                key={emoji}
+                                type="button"
+                                onClick={() =>
+                                  sendRoomReaction({
+                                    roomId: activeRoom.id,
+                                    targetType: 'shared_item',
+                                    targetId: item.id,
+                                    recipientUserId:
+                                      item.sharedBy !== currentUser.id ? item.sharedBy : null,
+                                    emoji,
+                                  })
+                                }
+                                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-bold border transition-all cursor-pointer ${
+                                  mine
+                                    ? 'bg-[#FFF5F8] border-pink-300 text-pink-700'
+                                    : 'bg-[#FAF7F2] border-purple-100 text-purple-900 hover:border-purple-300'
+                                }`}
+                              >
+                                <span>{emoji}</span>
+                                {count > 0 && <span className="text-[10px]">{count}</span>}
+                              </button>
+                            )
+                          })}
+                        </div>
+                        <span className="text-[10px] font-semibold text-purple-900/50">
+                          {item.createdAt ? String(item.createdAt).slice(0, 10) : today}
+                        </span>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </section>
 
           {/* Paused Notice */}
           {activeRoom.isPaused && (

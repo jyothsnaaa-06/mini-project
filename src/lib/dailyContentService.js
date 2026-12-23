@@ -11,6 +11,7 @@ import {
 } from '../data/knowledgeHubData.js'
 import { localizeItem } from '../data/i18n.js'
 import { getLocalDateKey } from './dailyResetHelpers.js'
+import { translateListToTelugu } from './translateService.js'
 
 const CACHE_PREFIX = 'sm_daily_cache_v2'
 
@@ -310,8 +311,14 @@ export function getLocalFactsForDate({
   return rotated.map((f) => localizeItem(f, language))
 }
 
-export function getLocalRiddlesForDate({ dateKey = getLocalDateKey(), offset = 0 } = {}) {
-  return rotatePoolByDate(DAILY_RIDDLES_BANK, dateKey, offset)
+export function getLocalRiddlesForDate({
+  dateKey = getLocalDateKey(),
+  offset = 0,
+  language = 'en',
+} = {}) {
+  return rotatePoolByDate(DAILY_RIDDLES_BANK, dateKey, offset).map((item) =>
+    localizeItem(item, language)
+  )
 }
 
 export function getLocalHistoryForDate({
@@ -385,8 +392,14 @@ export async function fetchDailyNews({
       ? [...localArticles, ...matchingLive]
       : [...matchingLive, ...localArticles.filter((l) => !matchingLive.some((m) => m.id === l.id))]
 
+  const sliced = merged.slice(0, 8)
+  const finalArticles =
+    language === 'te'
+      ? await translateListToTelugu(sliced, ['headline', 'summary', 'whyItMatters'], 12)
+      : sliced
+
   return {
-    articles: merged.slice(0, 8),
+    articles: finalArticles,
     hasLive: matchingLive.length > 0,
     dateKey,
   }
@@ -414,8 +427,12 @@ export async function fetchDailyFacts({
   }
 
   const localFacts = getLocalFactsForDate({ dateKey, category, offset, language })
+  const rawFacts =
+    liveFact && category === 'All' ? [liveFact, ...localFacts] : localFacts
   const facts =
-    liveFact && category === 'All' && language === 'en' ? [liveFact, ...localFacts] : localFacts
+    language === 'te'
+      ? await translateListToTelugu(rawFacts, ['title', 'explanation'], 15)
+      : rawFacts
 
   return {
     featured: facts[0] || localFacts[0],
@@ -429,8 +446,9 @@ export async function fetchDailyRiddle({
   dateKey = getLocalDateKey(),
   offset = 0,
   forceRefresh = false,
+  language = 'en',
 } = {}) {
-  const localRiddles = getLocalRiddlesForDate({ dateKey, offset })
+  const localRiddles = getLocalRiddlesForDate({ dateKey, offset, language })
   let liveRiddle = !forceRefresh ? readDayCache('riddle', dateKey) : null
 
   if (!liveRiddle && (offset === 0 || forceRefresh)) {
@@ -444,9 +462,14 @@ export async function fetchDailyRiddle({
 
   // On offset === 0 or explicit forceRefresh, show live riddle if fetched; otherwise rotate through 62+ local pool
   const useLive = Boolean(liveRiddle && (forceRefresh || offset === 0))
+  const rawPool = useLive ? [liveRiddle, ...localRiddles] : localRiddles
+  const pool =
+    language === 'te'
+      ? await translateListToTelugu(rawPool, ['riddle', 'answer', 'hint', 'category'], 12)
+      : rawPool
   return {
-    riddle: useLive ? liveRiddle : localRiddles[0],
-    pool: useLive ? [liveRiddle, ...localRiddles] : localRiddles,
+    riddle: pool[0],
+    pool,
     hasLive: useLive,
     dateKey,
   }
@@ -480,8 +503,14 @@ export async function fetchDailyHistory({
   const events =
     language === 'te' ? [...localEvents, ...rotatedLive] : [...rotatedLive, ...localEvents]
 
+  const slicedEvents = events.slice(0, 8)
+  const finalEvents =
+    language === 'te'
+      ? await translateListToTelugu(slicedEvents, ['title', 'explanation', 'whyImportant'], 12)
+      : slicedEvents
+
   return {
-    events: events.slice(0, 8),
+    events: finalEvents,
     hasLive: rotatedLive.length > 0,
     dateLabel: label,
     dateKey,

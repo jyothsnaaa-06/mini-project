@@ -70,13 +70,14 @@ create table if not exists public.room_challenges (
 create table if not exists public.challenge_completions (
   id uuid primary key default gen_random_uuid(),
   room_id uuid not null references public.rooms(id) on delete cascade,
-  challenge_id uuid not null references public.room_challenges(id) on delete cascade,
+  challenge_id text not null,
   user_id uuid not null references public.profiles(id) on delete cascade,
+  date_key text not null default to_char(current_date, 'YYYY-MM-DD'),
   status text not null check (status in ('completed', 'skipped')),
   response_text text default '',
   points_awarded integer default 0,
   completed_at timestamptz default now(),
-  unique (challenge_id, user_id)
+  unique (room_id, user_id, challenge_id, date_key)
 );
 
 -- 7. personal_habits
@@ -442,12 +443,35 @@ create policy "Users view own or co-member non-private profiles" on public.profi
 create policy "Users update own profile" on public.profiles for update using (auth.uid() = id) with check (auth.uid() = id);
 create policy "Users insert own profile" on public.profiles for insert with check (auth.uid() = id);
 
-create policy "Users manage own habits" on public.personal_habits for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "Users manage own habit records" on public.personal_habit_records for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "Users manage own sleep" on public.sleep_records for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "Users manage own steps" on public.step_records for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "Users manage own water" on public.water_records for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
-create policy "Users manage own quiz attempts" on public.quiz_attempts for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "Users view own or roommate habits" on public.personal_habits for select using (auth.uid() = user_id or public.shares_room_with(user_id));
+create policy "Users insert own habits" on public.personal_habits for insert with check (auth.uid() = user_id);
+create policy "Users update own habits" on public.personal_habits for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "Users delete own habits" on public.personal_habits for delete using (auth.uid() = user_id);
+
+create policy "Users view own or roommate habit records" on public.personal_habit_records for select using (auth.uid() = user_id or public.shares_room_with(user_id));
+create policy "Users insert own habit records" on public.personal_habit_records for insert with check (auth.uid() = user_id);
+create policy "Users update own habit records" on public.personal_habit_records for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "Users delete own habit records" on public.personal_habit_records for delete using (auth.uid() = user_id);
+
+create policy "Users view own or roommate sleep" on public.sleep_records for select using (auth.uid() = user_id or public.shares_room_with(user_id));
+create policy "Users insert own sleep" on public.sleep_records for insert with check (auth.uid() = user_id);
+create policy "Users update own sleep" on public.sleep_records for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "Users delete own sleep" on public.sleep_records for delete using (auth.uid() = user_id);
+
+create policy "Users view own or roommate steps" on public.step_records for select using (auth.uid() = user_id or public.shares_room_with(user_id));
+create policy "Users insert own steps" on public.step_records for insert with check (auth.uid() = user_id);
+create policy "Users update own steps" on public.step_records for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "Users delete own steps" on public.step_records for delete using (auth.uid() = user_id);
+
+create policy "Users view own or roommate water" on public.water_records for select using (auth.uid() = user_id or public.shares_room_with(user_id));
+create policy "Users insert own water" on public.water_records for insert with check (auth.uid() = user_id);
+create policy "Users update own water" on public.water_records for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "Users delete own water" on public.water_records for delete using (auth.uid() = user_id);
+
+create policy "Users view own or roommate quiz attempts" on public.quiz_attempts for select using (auth.uid() = user_id or public.shares_room_with(user_id));
+create policy "Users insert own quiz attempts" on public.quiz_attempts for insert with check (auth.uid() = user_id);
+create policy "Users update own quiz attempts" on public.quiz_attempts for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy "Users delete own quiz attempts" on public.quiz_attempts for delete using (auth.uid() = user_id);
 create policy "Users manage own user points" on public.user_points for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 create policy "Users manage own rewards" on public.user_rewards for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
 create policy "Users manage own achievements" on public.user_achievements for all using (auth.uid() = user_id) with check (auth.uid() = user_id);
@@ -512,9 +536,12 @@ create table if not exists public.room_question_answers (
   room_id uuid not null references public.rooms(id) on delete cascade,
   user_id uuid not null references public.profiles(id) on delete cascade,
   question_id text not null,
+  question_type text default 'mcq',
   date date not null default current_date,
-  selected_option text not null,
+  selected_option text,
   selected_index integer,
+  answer_text text,
+  is_correct boolean,
   created_at timestamptz default now(),
   unique (room_id, user_id, question_id, date)
 );

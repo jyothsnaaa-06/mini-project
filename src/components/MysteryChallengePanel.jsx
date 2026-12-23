@@ -220,6 +220,7 @@ export function MysteryChallengePanel({
               equippedRewardsByUser={equippedRewardsByUser}
               correctIndex={mystery.correctIndex}
               forceUnlocked={Boolean(myParticipation)}
+              language={language}
             />
 
             {onSendReaction && (
