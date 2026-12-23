@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { AppProvider, useApp } from './context/AppContext'
 import { ToastContainer } from './components/ToastContainer'
+import { AutoTeluguTranslator } from './components/AutoTeluguTranslator'
 import { LandingPage } from './pages/LandingPage'
 import { AuthPage } from './pages/AuthPage'
 import { Layout } from './components/Layout'
@@ -83,6 +84,7 @@ function StreakMatesShell() {
 export default function App() {
   return (
     <AppProvider>
+      <AutoTeluguTranslator />
       <StreakMatesShell />
     </AppProvider>
   )
