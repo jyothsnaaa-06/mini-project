@@ -19,6 +19,7 @@ export default defineConfig({
         'icon-512.png',
       ],
       manifest: {
+        id: '/',
         name: 'StreakMates',
         short_name: 'StreakMates',
         description: 'Build Habits. Share Knowledge. Create Memories.',
