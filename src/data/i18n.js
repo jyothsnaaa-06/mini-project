@@ -344,6 +344,7 @@ export const UI_STRINGS = {
     votesWord: 'votes',
     youLabel: 'You',
     correctWord: 'Correct',
+    installAppBtn: 'Install App',
   },
 
   te: {
@@ -683,6 +684,7 @@ export const UI_STRINGS = {
     votesWord: 'ఓట్లు',
     youLabel: 'మీరు',
     correctWord: 'సరైనది',
+    installAppBtn: 'యాప్ ఇన్‌స్టాల్',
   },
 }
 

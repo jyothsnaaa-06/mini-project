@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useEffect, useState } from 'react'
 import {
   LayoutDashboard,
   Users,
@@ -14,6 +14,7 @@ import {
   Database,
   Repeat,
   Bell,
+  Download,
 } from 'lucide-react'
 import { useApp } from '../context/AppContext'
 import { Logo } from './Logo'
@@ -37,6 +38,32 @@ export function Layout({ activeTab, onSelectTab, children }) {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [switcherOpen, setSwitcherOpen] = useState(false)
   const [notifOpen, setNotifOpen] = useState(false)
+  const [installPrompt, setInstallPrompt] = useState(null)
+
+  useEffect(() => {
+    const handleBeforeInstallPrompt = (e) => {
+      e.preventDefault()
+      setInstallPrompt(e)
+    }
+    const handleAppInstalled = () => {
+      setInstallPrompt(null)
+    }
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
+    window.addEventListener('appinstalled', handleAppInstalled)
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt)
+      window.removeEventListener('appinstalled', handleAppInstalled)
+    }
+  }, [])
+
+  const handleInstallClick = async () => {
+    if (!installPrompt) return
+    installPrompt.prompt()
+    const { outcome } = await installPrompt.userChoice
+    if (outcome === 'accepted') {
+      setInstallPrompt(null)
+    }
+  }
 
   const navItems = [
     { id: 'dashboard', label: t('navDashboard', language), shortLabel: t('navDashboardShort', language), icon: LayoutDashboard },
@@ -208,6 +235,16 @@ export function Layout({ activeTab, onSelectTab, children }) {
 
           {currentUser && (
             <div className="flex items-center gap-1.5 sm:gap-2.5 relative shrink-0">
+              {installPrompt && (
+                <button
+                  type="button"
+                  onClick={handleInstallClick}
+                  className="cozy-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-gradient-to-r from-violet-600 to-pink-500 text-white text-xs sm:text-sm font-extrabold shadow-sm cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span>{t('installAppBtn', language)}</span>
+                </button>
+              )}
               <ThemeSelector variant="dropdown" />
               <LanguageSwitcher compact />
               <button
